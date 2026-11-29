@@ -216,7 +216,7 @@ Every deployable's own code is written in Go, except Collaboration's, which is N
 | Protobuf directory | `contracts/events/contelys/<slug with underscores>/v1/` | `contracts/events/contelys/event_center/v1/` |
 | OpenAPI directory | `contracts/openapi/<slug>/`, for a domain service | `contracts/openapi/projects/` |
 | Layer directory | `interfaces`, `application`, `domain` and `infrastructure`, the same in every language | `internal/domain/` in Go, `src/domain/` in Node/TypeScript |
-| Generated code | A directory named `gen`, beside the code that uses it | `internal/infrastructure/postgres/gen/` |
+| Generated code | A directory named `gen`, beside the code that uses it. In the shared service library it sits under that package's `internal/`, so that the generated types stay out of the library's API | `internal/infrastructure/postgres/gen/`, and `roles/internal/gen/` in `libs/service` |
 | Go command | `cmd/<slug>/`, which builds the executable `<slug>` | `cmd/organization-access/` |
 | Package named after another deployable | Its slug without hyphens in Go, its slug in Node/TypeScript | `organizationaccess`, `organization-access` |
 | Decision record | `ADR <number>` for a record of the parent repository. `<glossary name> ADR <number>` for a record of a sub-repository, numbered from 0001 there | `ADR 0030`, `Edge ADR 0001` |
