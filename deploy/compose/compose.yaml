@@ -6,6 +6,13 @@
 # which no other host reaches. Edge's control listener and its internal listener are published on the
 # host's loopback address alone, for the liveness probe and the confirmation of an applied revision.
 # The one-shot render is the exception, below.
+#
+# Identity's two services are behind the Compose profile identity, which nothing switches on yet
+# (Identity's ticket 22), because what Identity depends on is not in this file: PostgreSQL (issue 02),
+# Kafka (issue 05), Keycloak with the realm (issue 57) and an address at which other deployables reach
+# Edge's internal listener (issue 02). Each of them is to give identity-inputs, in its environment,
+# the address or the file that `tooling identity` asks for. Until then the overlay
+# compose.identity-check.yaml stands in for them.
 name: contelys
 
 services:
@@ -64,5 +71,48 @@ services:
         read_only: true
         bind: {create_host_path: false}
 
+  # Writes what Identity's instance reads, from the tooling image of the set (ADR 0058): its
+  # certificate from the profile's certificate authority, the signing keys and the client secrets
+  # that the evaluation profile creates once for it, the access files of the set and its
+  # configuration. It runs as root, without a network, because it reads the authority's key, which is
+  # render's, and hands its files to Identity's user. The authority is created at the first
+  # rendering, so this waits for render.
+  identity-inputs:
+    image: ${TOOLING_IMAGE}
+    profiles: [identity]
+    command: [identity]
+    depends_on:
+      render:
+        condition: service_completed_successfully
+    network_mode: none
+    volumes:
+      - ./installation.yaml:/etc/contelys/installation.yaml:ro
+      - ./state:/state:ro
+      - ./identity:/identity
+
+  identity:
+    image: ${IDENTITY_IMAGE:-}
+    profiles: [identity]
+    # Identity reads its certificate, its keys and the access files at its start, so it starts again
+    # when another set writes them again. A certificate that is renewed under the same set takes
+    # effect with `docker compose restart identity`.
+    depends_on:
+      identity-inputs:
+        condition: service_completed_successfully
+        restart: true
+    restart: unless-stopped
+    # Identity ends its requests within 10 s and then sends its last spans for up to 5 s.
+    stop_grace_period: 20s
+    networks: [identity]
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    # The other services reach Identity here, and verify its certificate for the name identity
+    # (ADR 0039).
+    ports:
+      - "${HOST_GATEWAY}:8444:8443"
+    volumes:
+      - ./identity:/etc/identity:ro
+
 networks:
   edge: {}
+  identity: {}
