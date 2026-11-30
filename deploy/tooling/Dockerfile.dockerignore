@@ -3,6 +3,7 @@
 *
 !version-manifest.yaml
 !contracts/openapi
+!contracts/access
 !deploy/compose/compose.yaml
 !deploy/compose/instances.yaml
 !deploy/compose/installation.yaml
@@ -12,5 +13,8 @@
 !platform/edge/cmd
 !platform/edge/internal
 !services/*/route-fragment.yaml
+!services/identity/realm
+!services/identity/test/scenario/ansible/requirements.txt
+!services/identity/test/scenario/ansible/requirements.yml
 !platform/*/route-fragment.yaml
 !apps/*/route-fragment.yaml

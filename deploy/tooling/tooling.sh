@@ -1,5 +1,6 @@
 #!/bin/sh
-# The commands of the tooling image (ADR 0058) for the single-VM evaluation profile.
+# The commands of the tooling image (ADR 0058): those of the single-VM evaluation profile, and realm,
+# which applies Identity's application realm.
 #
 #   tooling compose <dir>     writes the Compose project into <dir>, with the images that the version
 #                             manifest pins; docker compose up then starts it. It needs the Docker
@@ -10,6 +11,12 @@
 #                             its internal and control listeners on the host's loopback address
 #   tooling apply             renders, then confirms: a route change
 #   tooling certificate <name>  issues a certificate for the workload <name> from the authority
+#   tooling realm <file>...   applies Identity's application realm to Keycloak with the play of the set
+#                             (Identity ADR 0001), giving it the variables of each file, in JSON or
+#                             YAML, which the head of the play lists. SSL_CERT_FILE names the
+#                             certificate authority against which the play verifies Keycloak, and the
+#                             play trusts no other (ADR 0039). It runs as any user, and a second run
+#                             changes nothing
 #
 # render, confirm and certificate run as the user apisix (uid 636), so that Edge can read what they
 # write. render also needs the Docker socket, the host's network and EDGE_IMAGE, the pinned image of
@@ -137,6 +144,26 @@ certificate() {
   cp "$CA/ca.crt" "$STATE/certs/ca.crt"
 }
 
+realm() {
+  [ -n "${SSL_CERT_FILE:-}" ] && [ -f "$SSL_CERT_FILE" ] && [ -r "$SSL_CERT_FILE" ] ||
+    fail "realm: SSL_CERT_FILE names no certificate authority to verify Keycloak against"
+  # Each file becomes a pair "-e @file" of the play's arguments.
+  count=$#
+  while [ "$count" -gt 0 ]; do
+    [ -f "$1" ] && [ -r "$1" ] || fail "realm: $1 is not a file of variables that can be read"
+    set -- "$@" -e "@$1"
+    shift
+    count=$((count - 1))
+  done
+  # Ansible runs as the scenarios' image runs it: its home is writable for whichever user runs it. The
+  # play trusts the named authority alone, so the directory of further authorities is an empty one in
+  # place of the image's public ones (ADR 0039), and it runs without verbosity, which would print the
+  # variables of a task, the SMTP password among them.
+  HOME=/tmp ANSIBLE_HOME=/tmp/.ansible ANSIBLE_LOCAL_TEMP=/tmp/.ansible ANSIBLE_PYTHON_INTERPRETER=auto_silent \
+    ANSIBLE_VERBOSITY=0 SSL_CERT_DIR="$SET/no-authorities" \
+    ansible-playbook -i localhost, "$SET/realm/realm.yaml" "$@"
+}
+
 case "${1:-}" in
   compose) [ $# -eq 2 ] || fail "usage: tooling compose <dir>"; compose "$2" ;;
   render) [ $# -eq 1 ] || fail "usage: tooling render"; render ;;
@@ -144,5 +171,6 @@ case "${1:-}" in
   # Not render && confirm: within an AND-OR list sh ignores set -e, also in the functions it calls.
   apply) [ $# -eq 1 ] || fail "usage: tooling apply"; render; confirm ;;
   certificate) [ $# -eq 2 ] || fail "usage: tooling certificate <name>"; certificate "$2" ;;
-  *) fail "usage: tooling compose <dir> | render | confirm | apply | certificate <name>" ;;
+  realm) [ $# -ge 2 ] || fail "usage: tooling realm <file of variables>..."; shift; realm "$@" ;;
+  *) fail "usage: tooling compose <dir> | render | confirm | apply | certificate <name> | realm <file>..." ;;
 esac
