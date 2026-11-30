@@ -26,9 +26,9 @@ Match nearby code and keep changes narrow. Use `gofmt` for Go, two-space indenta
 
 Use Node’s built-in test runner for repository checks (`*.test.mjs`). Run the smallest relevant test first, then the affected Nx targets when project code or contracts change. Add regression coverage for changed invariants and preserve existing test naming patterns.
 
-## Commits & Pull Requests
+## Git Rules
 
-Follow the established concise, imperative style with a conventional prefix, often with an emoji, such as `✨ feat: ...`, `🔧 chore: ...`, or `📝 docs: ...`. PRs should explain the behavior and affected projects or submodule pointers, link the relevant issue or ADR, and list verification commands. Include screenshots only for visual changes.
+Only the owner of the repository writes history, here and in every sub-repository: staging (`add`, `rm`, `mv`), commits, stashes, resets, merges, rebases, cherry-picks, reverts, tags, forced branch moves and pushes, and the same operations through GitHub: merging a pull request, creating a release, syncing a fork, and API writes to Git data or file contents. An agent may do the rest, such as reading, `fetch`, `pull` and `clone`, branches, checkouts and worktrees, and the GitHub CLI for pull requests and issues. It leaves its changes unstaged, lists the changed files and proposes the commit message, even when asked to commit. The hook `.claude/hooks/git-writes.mjs`, registered in `.claude/settings.json`, refuses the owner's operations. It matches the text of a command, so it stops accidental writes, not deliberate ones: never route one of them through an alias, a script or another tool.
 
 ## Agent Workflow
 
