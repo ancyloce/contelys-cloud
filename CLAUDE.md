@@ -14,10 +14,12 @@ Other Claude Code sessions may be editing this repository and its sub-repositori
 
 1. Run `git status` and `git log -5` in each repository that the ticket touches, with `git -C <project directory>` for a sub-repository, and list the files changed in the last hour with `find <directory> -mmin -60`.
 2. Run `ListAgents`. If a busy session works on the same deployable, ask it with `SendMessage` which tickets and files it holds.
-3. Read the ticket's `**Claimed by:**` line. A ticket that has one belongs to the session it names.
+3. Read the ticket's `**Claimed by:**` line. A ticket that has one belongs to the session it names. Leave it, and a ticket whose files another session changed in the last hour, to that session: take another ticket, or agree a split with it through `SendMessage`.
 4. Before you write code, add `**Claimed by:** <first eight characters of $CLAUDE_CODE_SESSION_ID>, <date>` below the ticket's `**Status:**` line, which keeps its five triage values. Remove the line when the ticket is resolved.
 
 If a file changes under you, stop, re-read it and reconcile the two versions. Never overwrite another session's work: before you copy a file from a staging tree back into the main checkout, check that the checkout's copy still has the hash you recorded.
+
+Write a ticket's code in a worktree of its sub-repository, so that the uncommitted changes of other sessions stay out of your build and yours stay out of theirs. The ticket file stays in the main checkout with the other documents.
 
 ## Commands
 
@@ -29,6 +31,8 @@ node --test tools/structure-check.test.mjs    # the tests of the structure check
 node --test --test-name-pattern='<pattern>' tools/structure-check.test.mjs   # only the tests whose name matches
 node tools/doc-check.mjs <file>...            # the checks of Markdown documents
 node --test tools/doc-check.test.mjs          # the tests of the document check
+node tools/docs-stage.mjs stage|import|status|check|diff|apply <stage> ...   # edit files outside the checkout, copy them back checked
+node --test tools/docs-stage.test.mjs         # the tests of the staging tool
 node --test .claude/hooks/git-writes.test.mjs # the tests of the hook that refuses Git writes
 node --test .claude/hooks/deny-env-read.test.mjs   # the tests of the hook that refuses reading secrets
 npx nx run <project>:<target>                 # one target of one project
@@ -36,7 +40,7 @@ npx nx run-many -t lint test build            # those targets of every project
 npx nx affected -t lint test build contract-test scenario-test breaking   # the targets that a change affects
 ~~~
 
-CI (`.github/workflows/ci.yml`) runs the structure check, its tests and `nx affected`.
+CI (`.github/workflows/ci.yml`) runs the structure check, the tests of the three scripts under `tools/` and `nx affected`.
 
 After each Edit or Write of a Markdown file in this repository, the `PostToolUse` hook in `.claude/settings.json` runs `tools/doc-check.mjs` on it and shows its findings to the agent. The script reports a code fence that is never closed, a second title or a skipped heading level, a table row with the wrong number of cells or an escaped pipe, a semicolon in a Mermaid sequence message, a relative link to a missing file, and a cited decision record that does not exist. It leaves links and citations under `docs/archive/` unchecked. The hook skips files outside the repository and in its worktrees, so to check a staged copy, run `node tools/doc-check.mjs --as <its path in the repository> <staged file>`.
 
@@ -49,6 +53,10 @@ The structure check enforces the 11 statements under "Structure check" in the st
 ### Shell conventions
 
 The Bash tool runs zsh. Quote every glob, or start the command with `setopt nullglob`, because an unmatched glob aborts the command. Avoid zsh-only expansions such as `${(f)…}` and glob qualifiers such as `*(N/)`, which the safety check rejects or zsh refuses: run a loop under `bash -c '…'` or pipe a list into `while read -r`. Do not nest heredocs. Write multi-line content with the Write tool, then run it as one plain command. Do not chain unrelated commands with `&&` or `;` in one call, because a hook or the classifier that refuses one part refuses the whole call. Never read a `.env` file or print a process's environment, because they hold secrets. The hook `.claude/hooks/deny-env-read.sh`, registered in `.claude/settings.json`, refuses a command that names a `.env` file, a bare `env`, `printenv`, `/proc/*/environ`, `docker inspect` without `--format`, `docker compose config` and an `exec … env`. It matches the text of the whole command, so a comment or a `grep` pattern that names a `.env` file is refused too. Without `jq` it refuses every command.
+
+### Go code
+
+Go walks a map in random order. Sort the keys before a map's contents reach output, a test expectation, a generated file or anything else compared byte for byte.
 
 ## Architecture
 
@@ -85,7 +93,7 @@ One `GLOSSARY.md` at the root, for every team. System-wide decision records are 
 
 ### Review findings and links
 
-Before you fix the findings of a code review, write them under the "Comments" heading of the ticket's file. Give each finding its axis, Standards or Spec, its date and the reviewing session, so that the findings survive the session. Ticket numbers repeat across deployables, so the ticket's own file is the one unambiguous place for them. Never write the target of a link to a decision record or a document from memory. Confirm each path with `ls` first, and cite a sub-repository's record with its glossary name, as in "Edge ADR 0003".
+Before you fix the findings of a code review, write them under the "Comments" heading of the ticket's file. Give each finding its axis, Standards or Spec, its date and the reviewing session, so that the findings survive the session. Ticket numbers repeat across deployables, so the ticket's own file is the one unambiguous place for them. Start fixing once every review agent has reported, unless the user says otherwise, and work from the recorded list, which outlives a compacted conversation. Never write the target of a link to a decision record or a document from memory. Confirm each path with `ls` first, and cite a sub-repository's record with its glossary name, as in "Edge ADR 0003". After you edit documents, reread each file you touched for stale names, contradicting facts and ticket statuses that disagree between files: `tools/doc-check.mjs` checks structure and links, not meaning.
 
 ## Repository rules
 
@@ -101,7 +109,7 @@ Documents stay out of Git. Of all of them only `docs/LAYOUT.md` is committed, be
 find . \( -name node_modules -o -name .nx -o -name .git -o -path ./.claude/worktrees \) -prune -o -type d \( -name docs -o -name .scratch \) -print | rsync -ar --files-from=- ./ /root/backup/contelys-cloud/
 ~~~
 
-A worktree holds only committed files, so it has no documents: work that reads or changes them runs in the main checkout.
+A worktree holds only committed files, so it has no documents: work that reads or changes them runs in the main checkout. A background session, which may not edit the main checkout, edits them in a stage of `tools/docs-stage.mjs` and copies them back with its `apply`, which refuses to overwrite a file that changed meanwhile and backs up what it copied. Its usage is at the top of the script.
 
 A directory that `.gitmodules` lists is a repository of its own: run Git for it with `git -C <project directory>`. A change inside it belongs to that sub-repository, where the owner commits and pushes it on its branches, and the modified pointer that the parent repository then shows stays uncommitted. A deployable directory that `.gitmodules` does not list is a placeholder that holds only a `project.json`. Its source has no place until the owner of the repository mounts its sub-repository.
 
