@@ -4,7 +4,8 @@
 // and a citation of a decision record that does not exist ("ADR 0045", "Edge ADR 0003").
 //
 //   node tools/doc-check.mjs <file>...           findings on stdout, exit code 1 if there are any
-//   node tools/doc-check.mjs --as <path> <file>  checks a staged copy as if it lived at <path>
+//   node tools/doc-check.mjs --as <path> <file>  checks a staged copy as if it lived at <path>, a
+//                                                path in this repository or an absolute one
 //   node tools/doc-check.mjs --hook <file>       for the PostToolUse hook: findings on stderr and exit
 //                                                code 2, so that the agent sees them. A file outside
 //                                                this repository, in one of its worktrees or not
@@ -196,7 +197,7 @@ export function main(args, { root, out = process.stdout, err = process.stderr })
       if (!hook) lines.push(`${given}: cannot be read (${error.code})`);
       continue;
     }
-    const placed = as === undefined ? file : path.resolve(as);
+    const placed = as === undefined ? file : path.resolve(root, as);
     const shown = path.relative(root, placed).startsWith('..') ? placed : path.relative(root, placed);
     for (const finding of checkDocument(text, { file: placed, root })) {
       lines.push(`${shown}:${finding.line}: ${finding.message}`);

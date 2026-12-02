@@ -181,6 +181,24 @@ test('--as checks a staged copy as if it lived at its place in the repository', 
   }
 });
 
+test('--as takes a path in the repository, whatever the working directory', () => {
+  const stage = mkdtempSync(path.join(tmpdir(), 'doc-check-stage-'));
+  const staged = path.join(stage, 'note.md');
+  writeFileSync(staged, '[design](./DESIGN.md) [x](./missing.md)\n');
+  const cwd = process.cwd();
+  process.chdir(stage);
+  try {
+    assert.deepEqual(capture(['--as', 'docs/note.md', staged]), {
+      code: 1,
+      out: 'docs/note.md:1: the link target does not exist: ./missing.md\n',
+      err: '',
+    });
+  } finally {
+    process.chdir(cwd);
+    rmSync(stage, { recursive: true, force: true });
+  }
+});
+
 test('a call without files, or --as with several files, prints the usage', () => {
   assert.equal(capture([]).code, 2);
   assert.equal(capture(['--as', 'x.md', 'a.md', 'b.md']).code, 2);
