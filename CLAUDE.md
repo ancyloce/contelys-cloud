@@ -39,6 +39,7 @@ node tools/docs-stage.mjs stage|import|status|check|diff|apply <stage> ...   # e
 node --test tools/docs-stage.test.mjs         # the tests of the staging tool
 node --test .claude/hooks/git-writes.test.mjs # the tests of the hook that refuses Git writes
 node --test .claude/hooks/deny-env-read.test.mjs   # the tests of the hook that refuses reading secrets
+node --test .claude/hooks/go-check.test.mjs   # the tests of the hook that checks Go files
 npx nx run <project>:<target>                 # one target of one project
 npx nx run-many -t lint test build            # those targets of every project
 npx nx affected -t lint test build contract-test scenario-test breaking   # the targets that a change affects
@@ -47,6 +48,8 @@ npx nx affected -t lint test build contract-test scenario-test breaking   # the 
 CI (`.github/workflows/ci.yml`) runs the structure check, the tests of the three scripts under `tools/` and `nx affected`.
 
 After each Edit or Write of a Markdown file in this repository, the `PostToolUse` hook in `.claude/settings.json` runs `tools/doc-check.mjs` on it and shows its findings to the agent. The script reports a code fence that is never closed, a second title or a skipped heading level, a table row with the wrong number of cells or an escaped pipe, a semicolon in a Mermaid sequence message, a relative link to a missing file, and a cited decision record that does not exist. It leaves links and citations under `docs/archive/` unchecked. The hook skips files outside the repository and in its worktrees, so to check a staged copy, run `node tools/doc-check.mjs --as <its path in the repository> <staged file>`.
+
+After each Edit or Write of a Go file, wherever it lies, the same hook runs `.claude/hooks/go-check.sh` on it. The script reports a file that `gofmt` cannot parse or would change, and the findings of `go vet` for the file's package, run with `GOWORK=off` in the file's own module. Partway through a change that spans several files, `go vet` also reports the build errors of the unfinished package: act on them once the change is complete.
 
 When a target's output is evidence, run it with `--outputStyle=static`, as in `npx nx run-many -t lint test build --outputStyle=static`, and add `--skip-nx-cache` so that the tools run again. Nx 24 detects an AI agent and then defaults to `summary`, which prints only run counts, and a cached result replays old output.
 
