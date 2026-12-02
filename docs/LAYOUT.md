@@ -686,7 +686,7 @@ CI fails when any of these statements is false. The check is the Node script `to
 10. `.gitmodules` lists exactly the deployables, `contracts` and `libs/service`, each with its project directory as the path and `../contelys-cloud-<project name>.git` as the address, and no sub-repository contains a `.gitmodules` file.
 11. Every directory that `.gitmodules` lists contains a `.gitattributes` file with the line `* text=auto eol=lf`.
 
-The structure check does not look inside the source of a deployable. The `lint` target of each domain service checks its layers (rule 6 under "Layers").
+The structure check does not look inside the source of a deployable. The `lint` target of each domain service checks its layers (rule 6 under "Layers"), and the `lint` target of each deployable that has tests checks the test seams that its layout record names and the width of its comments, each with a copy of its own (rule 2 under "Nx" and "Shared code").
 
 ## Not yet decided
 
