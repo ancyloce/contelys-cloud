@@ -149,7 +149,10 @@ render() {
   [ -n "${EDGE_IMAGE:-}" ] || fail "render: EDGE_IMAGE names no image of edge"
   authority
   hostnames render
-  issue "$STATE/secrets" application "$application" "$authentication"
+  # Each public hostname has its own certificate, which names it alone (Edge detailed design,
+  # section 03).
+  issue "$STATE/secrets" application "$application"
+  issue "$STATE/secrets" authentication "$authentication"
   # Edge's own certificate, for the name edge, serves its internal listener.
   issue "$STATE/secrets" edge edge
   cp "$CA/ca.crt" "$STATE/secrets/ca.crt"
