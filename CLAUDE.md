@@ -8,6 +8,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 The design is ahead of the code. A project gains its targets with its first code, so a `project.json` may have none: `npx nx show project <name>` lists the ones that exist. The "Status" paragraph of `docs/LAYOUT.md` records which steps of the standard are applied.
 
+## Cleanup requests
+
+Treat a request to clean up, standardize or remove outdated material, in `docs/`, `deploy/` or a configuration, as a request for the whole job in one pass. It covers stale content inside every file in scope as well as the index that lists it, keys named inconsistently, which you rename, and environments that nothing uses, which you delete. Before you delete anything, list the proposed scope with its file counts and wait for the user to confirm it: documents live outside Git, so a deleted document survives only in the backup.
+
 ## Parallel sessions
 
 Other Claude Code sessions may be editing this repository and its sub-repositories at the same time. Git shows none of their changes to documents, because documents are untracked, so check more than Git before you start a ticket:
@@ -76,6 +80,7 @@ Go walks a map in random order. Sort the keys before a map's contents reach outp
 - **`.scratch/phase-1-platform/spec.md`** and the issues beside it. Together with `docs/DESIGN.md` they hold the requirements that bind every deployable, and a sub-repository's own design leaves them out. Check them before changing what a deployable needs from another, its availability or its topology.
 - **`docs/archive/`**, here and in each sub-repository. It keeps superseded documents unchanged. Read them as history: the current design is `docs/DESIGN.md`.
 - **`GLOSSARY.md`**. Its terms differ from common usage: "deployable" and "domain service" where others say "service" or "microservice", "job" for work that Workers performs and "task" for one run of a target by Nx, "release" for a published build of a site and "product version" for a version of the product.
+- **`CODING_STANDARDS.md`**, the rules that a Standards review applies, the binding documents it cites and the checks it leaves to tooling. Read it before you review a diff.
 
 ## Agent skills
 
