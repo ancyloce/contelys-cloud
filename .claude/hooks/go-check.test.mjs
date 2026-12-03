@@ -16,6 +16,48 @@ const clean = 'package check\n\nimport "fmt"\n\nfunc Hello() {\n\tfmt.Println("h
 const unformatted = 'package check\n\nimport "fmt"\n\nfunc Hello() {\n    fmt.Println("hello")\n}\n'
 const vetFinding = 'package check\n\nimport "fmt"\n\nfunc Hello() {\n\tfmt.Printf("%d\\n", "text")\n}\n'
 const broken = 'package check\n\nfunc Hello( {\n}\n'
+const tagged = (constraint, body) => `//go:build ${constraint}\n\n${body}`
+// A comment line of 101 columns.
+const wideComment = `package check\n\n// ${'w'.repeat(98)}\nfunc Wide() {}\n`
+
+// A module's comment check, as each deployable keeps one in test/comments: it reports every comment
+// line wider than 100 columns as <path in the module>:<line>.
+const commentCheck = `//go:build comments
+
+package comments
+
+import (
+	"bufio"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func TestEveryCommentKeepsItsWidth(t *testing.T) {
+	filepath.WalkDir("../..", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") {
+			return err
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		relative, _ := filepath.Rel("../..", path)
+		lines := bufio.NewScanner(file)
+		for number := 1; lines.Scan(); number++ {
+			line := lines.Text()
+			if strings.HasPrefix(strings.TrimSpace(line), "//") && utf8.RuneCountInString(line) > 100 {
+				t.Errorf("%s:%d: a comment line of %d columns, wider than 100", filepath.ToSlash(relative), number, utf8.RuneCountInString(line))
+			}
+		}
+		return nil
+	})
+}
+`
 
 // A temporary directory holding the given files, removed after the test.
 function tree(t, files) {
@@ -66,6 +108,34 @@ test('runs go vet in the module of a file in a nested package', (t) => {
   const { code, err } = run(path.join(dir, 'internal/check/check.go'))
   assert.equal(code, 2)
   assert.match(err, /go vet reports/)
+})
+
+test('vets a file with a build constraint under the tags that it names', (t) => {
+  const dir = tree(t, { 'go.mod': goMod, 'check.go': tagged('scenario', clean) })
+  assert.deepEqual(run(path.join(dir, 'check.go')), { code: 0, err: '' })
+  const found = tree(t, { 'go.mod': goMod, 'check.go': tagged('contract || !scenario', vetFinding) })
+  const { code, err } = run(path.join(found, 'check.go'))
+  assert.equal(code, 2)
+  assert.match(err, /Printf/)
+})
+
+test("reports the edited file's comment lines that its module's comment check finds", (t) => {
+  const dir = tree(t, {
+    'go.mod': goMod,
+    'check.go': wideComment,
+    'other/other.go': wideComment.replace('package check', 'package other'),
+    'test/comments/comments_test.go': commentCheck,
+  })
+  const { code, err } = run(path.join(dir, 'check.go'))
+  assert.equal(code, 2)
+  assert.match(err, /check\.go:3: a comment line of 101 columns, wider than 100/)
+  assert.doesNotMatch(err, /other\.go/)
+  assert.deepEqual(run(path.join(dir, 'test/comments/comments_test.go')), { code: 0, err: '' })
+})
+
+test('checks no comment width in a module without a comment check', (t) => {
+  const dir = tree(t, { 'go.mod': goMod, 'check.go': wideComment })
+  assert.deepEqual(run(path.join(dir, 'check.go')), { code: 0, err: '' })
 })
 
 test('checks only the format of a file outside a module', (t) => {
