@@ -1,0 +1,26 @@
+# Edge's instances file on every host of the group edge: one entry for each host of each group in
+# edge_upstreams (decision 4 of Identity's ticket 22). Edge's renderer reads it, as `tooling render` reads
+# deploy/compose/instances.yaml in the single-VM profile. Edge's own container comes with Edge's part of
+# the installation, which this role does not install yet.
+- name: The inventory names Edge's internal listener
+  ansible.builtin.assert:
+    that:
+      - edge_internal_url is defined
+    fail_msg: the inventory names edge_internal_url, the address of Edge's internal listener
+    quiet: true
+
+- name: The directory of Edge's files
+  ansible.builtin.file:
+    path: "{{ contelys_etc }}/edge"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Edge's instances file
+  ansible.builtin.template:
+    src: instances.yaml.j2
+    dest: "{{ contelys_etc }}/edge/instances.yaml"
+    owner: root
+    group: root
+    mode: "0644"

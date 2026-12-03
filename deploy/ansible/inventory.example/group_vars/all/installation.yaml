@@ -1,0 +1,45 @@
+# The installation's settings, which the roles of deploy/ansible read. Its secrets are in
+# group_vars/all/secrets.sops.yaml beside this file, encrypted with SOPS for the recipients of
+# .sops.yaml:
+#
+#   identity_database_password   the passwords of the database roles identity and keycloak, which the
+#   keycloak_database_password   shared PostgreSQL cluster holds
+#   smtp_password                when the SMTP server requires a sign-in
+#
+# `tooling secrets identity` and `tooling secrets keycloak` write group_vars/identity/secrets.sops.yaml
+# and group_vars/keycloak/secrets.sops.yaml once: Identity's two signing keys, the secrets of its two
+# clients at Keycloak, and the password of Keycloak's first administrator.
+
+# The installation's two public hostnames (ADR 0064).
+application_hostname: app.example.com
+authentication_hostname: auth.example.com
+
+# The shared PostgreSQL cluster, where each database role owns a database of its own name (ADR 0036). It
+# takes TLS with a certificate from the installation's authority for the name in this address.
+postgres_address: postgres:5432
+
+# Kafka's brokers, each with a certificate from the installation's authority for the name in its
+# address (ADR 0039).
+kafka_brokers:
+  - kafka-1:9093
+  - kafka-2:9093
+  - kafka-3:9093
+
+# Edge's internal listener, at the name edge, which resolves to every Edge instance (ADR 0035) and which
+# Edge's certificate carries.
+edge_internal_url: https://edge:9444
+
+# The SMTP setting that Keycloak and Notifications share (Identity's design, section 09): tls is
+# starttls, implicit, or plain to allow plain SMTP explicitly.
+smtp:
+  host: smtp.example.com
+  port: 587
+  from: no-reply@example.com
+  tls: starttls
+  username: contelys
+
+# Names that the hosts' DNS does not resolve, by the address that each container finds them at. Identity
+# reaches Keycloak at the name keycloak, which its certificate carries. With more than one Keycloak
+# server the internal DNS resolves keycloak to every server instead.
+contelys_hosts:
+  keycloak: 10.0.0.13

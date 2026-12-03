@@ -1,0 +1,145 @@
+# Keycloak on every host of the group keycloak, with its own database on the shared cluster, the options
+# that the platform team owns, and the theme and the list of passwords of the application realm mounted
+# as files from the tooling image (issue 57 of the phase 1 platform). Then one of them applies the
+# realm with the play of the tooling image.
+- name: The inventory gives what Keycloak needs
+  ansible.builtin.assert:
+    that:
+      - authentication_hostname is defined
+      - application_hostname is defined
+      - postgres_address is defined
+      - edge_internal_url is defined
+      - keycloak_database_password is defined
+      - keycloak_admin_password is defined
+      - groups['edge'] | default([]) | length > 0
+    fail_msg: >-
+      the inventory names authentication_hostname, application_hostname, postgres_address,
+      edge_internal_url and a group edge, and its encrypted group variables hold
+      keycloak_database_password and keycloak_admin_password (tooling secrets keycloak)
+    quiet: true
+
+- name: The directories that Keycloak reads
+  ansible.builtin.file:
+    path: "{{ keycloak_etc }}/{{ item }}"
+    state: directory
+    owner: "{{ keycloak_user }}"
+    group: "0"
+    mode: "0700"
+  loop: ["", tls, themes, themes/contelys, password-blacklists]
+
+- name: Keycloak's certificate, for the name keycloak
+  ansible.builtin.include_role:
+    name: certificate
+  vars:
+    certificate_name: keycloak
+    certificate_dir: "{{ keycloak_etc }}/tls"
+    certificate_owner: "{{ keycloak_user }}"
+    certificate_group: "0"
+
+- name: The passwords of Keycloak's database role and of its first administrator
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ keycloak_etc }}/{{ item.name }}"
+    owner: "{{ keycloak_user }}"
+    group: "0"
+    mode: "0400"
+  loop:
+    - {name: database-password, content: "{{ keycloak_database_password }}"}
+    - {name: admin-password, content: "{{ keycloak_admin_password }}"}
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+
+- name: Keycloak's options
+  ansible.builtin.template:
+    src: keycloak.conf.j2
+    dest: "{{ keycloak_etc }}/keycloak.conf"
+    owner: "{{ keycloak_user }}"
+    group: "0"
+    mode: "0400"
+
+- name: The realm's theme, from the tooling image
+  ansible.builtin.copy:
+    src: "{{ contelys_set }}/realm/themes/contelys/"
+    dest: "{{ keycloak_etc }}/themes/contelys/"
+    owner: "{{ keycloak_user }}"
+    group: "0"
+    mode: "u=rX,go="
+    directory_mode: "0700"
+
+- name: The realm's list of passwords, from the tooling image
+  ansible.builtin.copy:
+    src: "{{ contelys_set }}/realm/password-blacklists/common-passwords.txt"
+    dest: "{{ keycloak_etc }}/password-blacklists/common-passwords.txt"
+    owner: "{{ keycloak_user }}"
+    group: "0"
+    mode: "0400"
+
+- name: The digest of what Keycloak reads, whose change starts it again
+  ansible.builtin.shell: >-
+    set -o pipefail &&
+    find {{ keycloak_etc }} -type f | sort | xargs sha256sum | sha256sum | cut -d ' ' -f 1
+  register: keycloak_inputs
+  changed_when: false
+
+# No other container shares Keycloak's network, so another container of the host reaches it only
+# through its published ports, where the network rules decide.
+- name: Keycloak's own Docker network
+  community.docker.docker_network:
+    name: keycloak
+
+- name: Keycloak runs
+  community.docker.docker_container:
+    name: keycloak
+    image: "{{ keycloak_image }}"
+    state: started
+    restart_policy: unless-stopped
+    network_mode: keycloak
+    networks:
+      - name: keycloak
+    entrypoint: [/bin/sh, -c]
+    command:
+      - >-
+        KC_DB_PASSWORD="$(cat /run/keycloak/database-password)"
+        KC_BOOTSTRAP_ADMIN_USERNAME={{ keycloak_admin_username }}
+        KC_BOOTSTRAP_ADMIN_PASSWORD="$(cat /run/keycloak/admin-password)"
+        exec /opt/keycloak/bin/kc.sh --config-file=/run/keycloak/keycloak.conf start
+    published_ports:
+      - "{{ keycloak_port }}:8443"
+      - "{{ keycloak_transport_port }}:7800"
+      - "{{ keycloak_failure_detection_port }}:57800"
+    etc_hosts: "{{ contelys_hosts }}"
+    volumes:
+      - "{{ keycloak_etc }}:/run/keycloak:ro"
+      - "{{ keycloak_etc }}/themes/contelys:/opt/keycloak/themes/contelys:ro"
+      - "{{ keycloak_etc }}/password-blacklists:/opt/keycloak/data/password-blacklists:ro"
+    # Keycloak is healthy once its readiness endpoint answers 200, after its bootstrap: until then its
+    # port answers every request 503. The body lists each check's own status, so only the status line
+    # tells.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          grep -q '^HTTP/1.[01] 200 ' <&3
+      interval: 3s
+      timeout: 3s
+      retries: 100
+    labels:
+      contelys.inputs: "{{ keycloak_inputs.stdout }}"
+    stop_timeout: 30
+
+- name: Keycloak is ready
+  community.docker.docker_container_info:
+    name: keycloak
+  register: keycloak_state
+  until: keycloak_state.container.State.Health.Status == 'healthy'
+  retries: 100
+  delay: 3
+
+- name: The application realm
+  ansible.builtin.include_tasks: realm.yaml
+  args:
+    apply:
+      run_once: true

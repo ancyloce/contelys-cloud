@@ -1,0 +1,5 @@
+# The age recipients for which `tooling ca` and `tooling secrets` encrypt, and SOPS encrypts every other
+# secret of the inventory (ADR 0020). Replace the value with the public key of the installation's age
+# key, which `age-keygen` prints; the operator keeps the private key outside the repository.
+creation_rules:
+  - age: age1-the-public-key-of-the-installations-age-key

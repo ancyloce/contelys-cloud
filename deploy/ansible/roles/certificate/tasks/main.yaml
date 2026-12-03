@@ -1,0 +1,58 @@
+# Issues the certificate of a workload on the operator's machine, from the installation's issuing
+# authority, and puts it on the host as files with the root authority's certificate beside it (ADR 0039,
+# ADR 0020). The issuing authority's key never leaves the operator's machine, and the root's stays on the
+# operator's offline medium (issue 58 of the phase 1 platform). `tooling sign` issues a certificate again
+# when the one in place has 30 days or less to run, names another workload, or comes from another
+# authority, and otherwise keeps it.
+#
+#   certificate_name    the workload's name, which the certificate carries as its one DNS name
+#   certificate_dir     the directory on the host that holds <name>.crt, with the issuing authority's
+#                       certificate after the workload's, <name>.key, and ca.crt, the root authority's
+#   certificate_owner   the user who reads them, and certificate_group their group
+- name: The certificate in place on the host
+  ansible.builtin.slurp:
+    src: "{{ certificate_dir }}/{{ certificate_name }}.crt"
+  register: certificate_current
+  failed_when: false
+
+- name: The operator's machine issues a certificate unless the one in place stays
+  ansible.builtin.command:
+    argv: [/usr/local/bin/tooling, sign, "{{ certificate_name }}"]
+    stdin: "{{ certificate_current.content | default('') | b64decode }}"
+  delegate_to: localhost
+  become: false
+  register: certificate_issued
+  changed_when: certificate_issued.stdout != 'current'
+  failed_when: false
+  no_log: true
+
+# The output holds the new key, so a failure shows tooling's error output alone, which holds none.
+- name: The operator's machine issued it
+  ansible.builtin.fail:
+    msg: "tooling sign {{ certificate_name }} failed: {{ certificate_issued.stderr }}"
+  when: certificate_issued.rc != 0
+
+- name: The new key and certificate on the host
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ certificate_dir }}/{{ item.name }}"
+    owner: "{{ certificate_owner }}"
+    group: "{{ certificate_group }}"
+    mode: "0400"
+  loop:
+    - name: "{{ certificate_name }}.key"
+      content: "{{ (certificate_issued.stdout.split('-----END PRIVATE KEY-----') | first) ~ '-----END PRIVATE KEY-----\n' }}"
+    - name: "{{ certificate_name }}.crt"
+      content: "{{ (certificate_issued.stdout.split('-----END PRIVATE KEY-----') | last | trim) ~ '\n' }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: certificate_issued.changed
+  no_log: true
+
+- name: The authority's certificate on the host
+  ansible.builtin.copy:
+    src: "{{ contelys_inventory }}/ca.crt"
+    dest: "{{ certificate_dir }}/ca.crt"
+    owner: "{{ certificate_owner }}"
+    group: "{{ certificate_group }}"
+    mode: "0400"

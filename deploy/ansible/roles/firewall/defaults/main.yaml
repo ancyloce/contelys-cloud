@@ -1,0 +1,15 @@
+# The ports that the containers of a group's hosts publish, and the groups whose hosts may connect to
+# each. Every other source is refused at that port, a container of the host itself included unless the
+# host belongs to one of those groups. The table is written whole, so each deployable's ports are listed
+# here, by the variables of the role contelys that name them.
+#
+# Identity's listener admits Edge, and the monitoring hosts, from which the blackbox_exporter probes it
+# and Prometheus scrapes its metrics (issue 12 of the phase 1 platform; Identity's design, section 12).
+# Keycloak's listener admits Edge, Identity, which exchanges codes there and calls the Admin API, and
+# the monitoring hosts; its cluster transport, and its failure detection, admit the other Keycloak
+# servers.
+firewall_ports:
+  - {group: identity, port: "{{ identity_port }}", clients: [edge, monitoring]}
+  - {group: keycloak, port: "{{ keycloak_port }}", clients: [edge, identity, monitoring]}
+  - {group: keycloak, port: "{{ keycloak_transport_port }}", clients: [keycloak]}
+  - {group: keycloak, port: "{{ keycloak_failure_detection_port }}", clients: [keycloak]}

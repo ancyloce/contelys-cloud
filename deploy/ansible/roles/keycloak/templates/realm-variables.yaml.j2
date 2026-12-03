@@ -1,0 +1,10 @@
+# Written by Ansible (deploy/ansible/roles/keycloak): the variables with which the play of the tooling
+# image applies the application realm (Identity's design, section 09). The play runs on this host, which
+# reaches Keycloak at its own address under the name keycloak.
+keycloak_url: https://keycloak:{{ keycloak_port }}
+keycloak_admin_username: {{ keycloak_admin_username }}
+keycloak_admin_password_file: /realm/admin-password
+application_origin: https://{{ application_hostname }}
+back_channel_logout_url: {{ edge_internal_url }}/identity/internal/v1/back-channel-logout
+identity_client_secret_file: /realm/identity-client-secret
+admin_client_secret_file: /realm/identity-admin-client-secret

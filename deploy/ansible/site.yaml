@@ -1,0 +1,47 @@
+# Installs what the version manifest of the set pins on the hosts of the operator's inventory, as
+# containers under Docker (ADR 0022, ADR 0058), so far the network rules, Keycloak with the application
+# realm, Identity, and Edge's instances file. The shared PostgreSQL cluster and Kafka's brokers, the
+# groups postgres and kafka, come with their own roles, so until then their hosts get the network rules
+# alone. The hosts need Docker, nftables, and Python with requests, which community.docker
+# calls Docker's API with (Debian's python3-requests). They receive images and files alone.
+# Run it from the tooling image of the set, as the user who owns the inventory:
+#
+#   docker run --rm --user "$(id -u):$(id -g)" -v <inventory>:/inventory -v <age key>:/run/age/key:ro \
+#     -e SOPS_AGE_KEY_FILE=/run/age/key -v "$SSH_AUTH_SOCK:/run/ssh-agent" -e SSH_AUTH_SOCK=/run/ssh-agent \
+#     <tooling image> ansible-playbook site.yaml
+#
+# The playbooks need root on the hosts: the inventory connects as root, or sets ansible_become. A second
+# run changes nothing.
+- name: The network rules of every host
+  hosts: all
+  gather_facts: false
+  roles:
+    - firewall
+
+- name: Keycloak, and the application realm
+  hosts: keycloak
+  gather_facts: false
+  roles:
+    - keycloak
+
+- name: Identity, one host at a time
+  hosts: identity
+  gather_facts: false
+  serial: 1
+  roles:
+    - identity
+
+- name: Edge's instances file on the hosts of Edge
+  hosts: edge
+  gather_facts: false
+  roles:
+    - edge
+
+- name: Identity's alert rules and targets on the monitoring hosts
+  hosts: monitoring
+  gather_facts: false
+  tasks:
+    - name: Identity's part of the monitoring
+      ansible.builtin.include_role:
+        name: identity
+        tasks_from: monitoring

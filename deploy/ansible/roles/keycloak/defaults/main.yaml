@@ -1,0 +1,9 @@
+# Keycloak as the stock image that the version manifest pins (issue 57 of the phase 1 platform), with
+# no custom provider (Identity ADR 0001).
+keycloak_image: "{{ contelys_manifest.infrastructure.keycloak.image }}@{{ contelys_manifest.infrastructure.keycloak.digest }}"
+# What the server reads, and the user of its image, who owns it.
+keycloak_etc: "{{ contelys_etc }}/keycloak"
+keycloak_user: 1000
+# The administrator of the master realm, whom Keycloak creates at its first start and the realm's play
+# signs in as.
+keycloak_admin_username: admin

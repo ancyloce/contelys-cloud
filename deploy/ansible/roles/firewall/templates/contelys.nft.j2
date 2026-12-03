@@ -1,0 +1,58 @@
+#!/usr/sbin/nft -f
+# Written whole by Ansible from the inventory (deploy/ansible/roles/firewall): which hosts may connect to
+# each port that a container publishes on {{ inventory_hostname }}. Loading the file replaces the table in
+# one transaction.
+table inet contelys
+delete table inet contelys
+
+{% set ports = firewall_ports | selectattr('group', 'in', group_names) | list %}
+table inet contelys {
+{% for rule in ports %}
+{%   set clients = rule.clients | select('in', groups) | map('extract', groups) | flatten | unique
+                   | map('extract', hostvars, 'internal_address') | unique | sort %}
+  # Port {{ rule.port }}: the hosts of {{ rule.clients | join(', ') }}.
+  set clients_{{ rule.port }} {
+    type ipv4_addr
+{%   if clients %}
+    elements = { {{ clients | join(', ') }} }
+{%   endif %}
+  }
+
+{% endfor %}
+  # Docker forwards a connection to a published port to its container after translating its address,
+  # so the port that the client named is the connection's original destination. Before Docker's own
+  # chains, which run at the priority filter. Each container runs on a Docker network of its own, so a
+  # container of this host reaches another one only through its published port. It counts as this host,
+  # and may connect only where this host's groups may: its connection arrives on a Docker bridge, from an
+  # address that no set holds.
+  chain forward {
+    type filter hook forward priority filter - 10; policy accept;
+    ct state established,related accept
+{% for rule in ports %}
+    ct status dnat meta l4proto tcp ct original proto-dst {{ rule.port }} meta nfproto ipv6 drop
+{%   if rule.clients | intersect(group_names) %}
+    ct status dnat meta l4proto tcp ct original proto-dst {{ rule.port }} iifname "docker0" accept
+    ct status dnat meta l4proto tcp ct original proto-dst {{ rule.port }} iifname "br-*" accept
+{%   endif %}
+    ct status dnat meta l4proto tcp ct original proto-dst {{ rule.port }} ip saddr != @clients_{{ rule.port }} drop
+{% endfor %}
+  }
+
+  # Docker's proxy takes the connections to a published port that reach the host itself: those of other
+  # hosts, of the host's own processes at its loopback address, and of a container on the same Docker
+  # network as the port's container. The host's own processes are the operator's and may connect. A
+  # container may as the forward chain says.
+  chain input {
+    type filter hook input priority filter - 10; policy accept;
+    ct state established,related accept
+    fib saddr type local accept
+{% for rule in ports %}
+    meta nfproto ipv6 tcp dport {{ rule.port }} drop
+{%   if rule.clients | intersect(group_names) %}
+    iifname "docker0" tcp dport {{ rule.port }} accept
+    iifname "br-*" tcp dport {{ rule.port }} accept
+{%   endif %}
+    tcp dport {{ rule.port }} ip saddr != @clients_{{ rule.port }} drop
+{% endfor %}
+  }
+}

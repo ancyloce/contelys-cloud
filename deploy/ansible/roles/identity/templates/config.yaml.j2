@@ -1,0 +1,34 @@
+# Written by Ansible (deploy/ansible/roles/identity): Identity's configuration at the revision of the set.
+revision: {{ contelys_revision }}
+listen: ":8443"
+tls:
+  certificate: /etc/identity/tls/identity.crt
+  key: /etc/identity/tls/identity.key
+  authority: /etc/identity/tls/ca.crt
+database:
+  url: "postgres://identity@{{ postgres_address }}/identity?sslmode=verify-full&sslrootcert=/etc/identity/tls/ca.crt"
+  password_file: /etc/identity/secrets/database-password
+signing_keys:
+  internal: /etc/identity/secrets/internal-signing-key.pem
+  workload: /etc/identity/secrets/workload-signing-key.pem
+application_origin: https://{{ application_hostname }}
+keycloak:
+  public_url: https://{{ authentication_hostname }}
+  internal_url: {{ identity_keycloak_url }}
+  realm: contelys
+  client_id: identity
+  client_secret_file: /etc/identity/secrets/keycloak/client-secret
+  admin_client_id: identity-admin
+  admin_client_secret_file: /etc/identity/secrets/keycloak/admin-client-secret
+# Every broker is verified against the installation's authority, for the name in its address.
+kafka:
+  brokers: {{ kafka_brokers | to_json }}
+  tls: true
+edge:
+  internal_url: {{ edge_internal_url }}
+access_files: /etc/identity/access
+secret_digests: {{ identity_secret_digests | to_json }}
+{% if identity_collector_url %}
+telemetry:
+  collector_url: {{ identity_collector_url }}
+{% endif %}

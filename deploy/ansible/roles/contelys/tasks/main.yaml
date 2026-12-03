@@ -1,0 +1,26 @@
+# Refuses an inventory that the other roles cannot work from, before anything changes on a host.
+- name: Every host names the address at which the other hosts reach it
+  ansible.builtin.assert:
+    that:
+      - internal_address is defined
+      - internal_address is match('^([0-9]{1,3}\.){3}[0-9]{1,3}$')
+    fail_msg: "{{ inventory_hostname }} names no internal_address, the IPv4 address at which the other hosts reach it"
+    quiet: true
+
+- name: The tooling image names its revision, its registry and itself
+  ansible.builtin.assert:
+    that:
+      - contelys_revision | length > 0
+      - contelys_registry | length > 0
+      - contelys_tooling_image | length > 0
+    fail_msg: run the playbooks with `tooling ansible-playbook`, whose image names COMMIT, REGISTRY and TOOLING_IMAGE
+    quiet: true
+  run_once: true
+
+- name: The directory of the installation's files
+  ansible.builtin.file:
+    path: "{{ contelys_etc }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"

@@ -1,0 +1,7 @@
+# The deployables that Edge routes to, each by the group whose hosts run it and the port that those
+# hosts publish. Edge's own entry is its internal listener, as in the single-VM profile's instances
+# file.
+edge_upstreams:
+  - {group: edge, port: "{{ edge_internal_url | urlsplit('port') }}"}
+  - {group: identity, port: "{{ identity_port }}"}
+  - {group: keycloak, port: "{{ keycloak_port }}"}

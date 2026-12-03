@@ -1,0 +1,9 @@
+# The collections that the roles of deploy/ansible call, at their exact versions. The tooling image
+# installs them without the collections that they name in turn (deploy/tooling/Dockerfile):
+# community.docker names community.library_inventory_filtering_v1, which only its inventory plugins
+# use, and no play uses those.
+collections:
+  - name: community.docker
+    version: 5.4.1
+  - name: community.sops
+    version: 2.5.1

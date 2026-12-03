@@ -1,0 +1,49 @@
+# An operator's command on a principal (Identity's design, section 07), run in one running instance of
+# Identity with that instance's configuration:
+#
+#   tooling ansible-playbook identity-operation.yaml -e operation=disable -e principal=<identifier> \
+#     -e reason='<why>' -e operator=<who>
+#
+# operation is disable, enable or erase. The play prints the operation that Identity recorded, which the
+# running instances carry out, and fails when Identity refuses the command, such as a disable of a
+# principal that is not active.
+- name: An operator's command on a principal
+  hosts: identity
+  gather_facts: false
+  tasks:
+    - name: The command names an operation, a principal, a reason and an operator
+      ansible.builtin.assert:
+        that:
+          - operation | default('') in ['disable', 'enable', 'erase']
+          - principal | default('') | length > 0
+          - reason | default('') | length > 0
+          - operator | default('') | length > 0
+        fail_msg: give -e operation=disable, enable or erase, and -e principal=, -e reason= and -e operator=
+        quiet: true
+      run_once: true
+
+    - name: Identity records the operation
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - identity
+          - /identity
+          - "{{ operation }}"
+          - -config
+          - /etc/identity/config.yaml
+          - -principal
+          - "{{ principal }}"
+          - -reason
+          - "{{ reason }}"
+          - -operator
+          - "{{ operator }}"
+      register: identity_operation
+      run_once: true
+      changed_when: identity_operation.rc == 0
+      failed_when: identity_operation.rc != 0
+
+    - name: What Identity answered
+      ansible.builtin.debug:
+        msg: "{{ identity_operation.stdout }}"
+      run_once: true

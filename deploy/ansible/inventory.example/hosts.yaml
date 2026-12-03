@@ -1,0 +1,57 @@
+# An example of the operator's inventory, which lives in the operator's own repository (decision 1 of
+# Identity's ticket 22) beside its group variables, its rules of SOPS in .sops.yaml, and the
+# installation's certificate authority, ca.crt and the encrypted ca.sops.yaml, which `tooling ca`
+# creates. The groups are named by the slug of what runs on their hosts, or by the name of the product in
+# the version manifest. Every host names internal_address, the IPv4 address at which the other hosts
+# reach it, which the network rules admit. The playbooks do not install PostgreSQL and Kafka yet:
+# postgres_address and kafka_brokers in group_vars/all name them as the deployables reach them.
+all:
+  hosts:
+    vm-1:
+      ansible_host: 192.0.2.11
+      internal_address: 10.0.0.11
+    vm-2:
+      ansible_host: 192.0.2.12
+      internal_address: 10.0.0.12
+    vm-3:
+      ansible_host: 192.0.2.13
+      internal_address: 10.0.0.13
+    postgres-1:
+      ansible_host: 192.0.2.21
+      internal_address: 10.0.0.21
+    kafka-1:
+      ansible_host: 192.0.2.31
+      internal_address: 10.0.0.31
+    kafka-2:
+      ansible_host: 192.0.2.32
+      internal_address: 10.0.0.32
+    kafka-3:
+      ansible_host: 192.0.2.33
+      internal_address: 10.0.0.33
+  vars:
+    ansible_user: contelys
+    ansible_become: true
+  children:
+    edge:
+      hosts:
+        vm-1: {}
+        vm-2: {}
+        vm-3: {}
+    identity:
+      hosts:
+        vm-1: {}
+        vm-2: {}
+    keycloak:
+      hosts:
+        vm-3: {}
+    monitoring:
+      hosts:
+        vm-3: {}
+    postgres:
+      hosts:
+        postgres-1: {}
+    kafka:
+      hosts:
+        kafka-1: {}
+        kafka-2: {}
+        kafka-3: {}

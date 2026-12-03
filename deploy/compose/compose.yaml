@@ -1,18 +1,19 @@
 # The single-VM evaluation profile (Edge detailed design, section 08). `tooling compose <dir>` writes
-# this file with its .env, which names the images that the version manifest pins.
+# this file with its .env, which names the images that the version manifest pins, and switches on the
+# Compose profile of each deployable whose image the manifest pins.
 #
 # Every service runs on a network of its own, so no container reaches another one's ports. Services
 # reach each other only through ports published on the Docker host's gateway address, HOST_GATEWAY,
-# which no other host reaches. Edge's control listener and its internal listener are published on the
-# host's loopback address alone, for the liveness probe and the confirmation of an applied revision.
-# The one-shot render is the exception, below.
+# which no other host reaches, under the name of the service, which each one's certificate carries
+# (ADR 0039). Edge's control listener is published on the host's loopback address alone, for the
+# liveness probe and the confirmation of an applied revision, and its internal listener there and on
+# the gateway address, where the other deployables and Keycloak reach it. The one-shot render is one
+# exception, below, and Kafka's controller and broker, two processes of one product, share a network.
 #
-# Identity's two services are behind the Compose profile identity, which nothing switches on yet
-# (Identity's ticket 22), because what Identity depends on is not in this file: PostgreSQL (issue 02),
-# Kafka (issue 05), Keycloak with the realm (issue 57) and an address at which other deployables reach
-# Edge's internal listener (issue 02). Each of them is to give identity-inputs, in its environment,
-# the address or the file that `tooling identity` asks for. Until then the overlay
-# compose.identity-check.yaml stands in for them.
+# The profile identity, switched on once the manifest pins Identity's image, runs Identity with what it
+# needs: PostgreSQL, Kafka without TLS, Keycloak with the application realm, and Mailpit, which takes
+# Keycloak's mail. Every secret of the profile is created once on this host, and the one-shots that
+# write a service's inputs run before it at every start.
 name: contelys
 
 services:
@@ -51,6 +52,7 @@ services:
     ports:
       - "443:9443"
       - "127.0.0.1:9444:9444"
+      - "${HOST_GATEWAY}:9444:9444"
       - "127.0.0.1:9090:9090"
     # config.yaml and the trust store as files, and the instance's directory, whose apisix.yaml the
     # renderer renames into place (Edge ADR 0003).
@@ -71,25 +73,301 @@ services:
         read_only: true
         bind: {create_host_path: false}
 
-  # Writes what Identity's instance reads, from the tooling image of the set (ADR 0058): its
-  # certificate from the profile's certificate authority, the signing keys and the client secrets
-  # that the evaluation profile creates once for it, the access files of the set and its
-  # configuration. It runs as root, without a network, because it reads the authority's key, which is
-  # render's, and hands its files to Identity's user. The authority is created at the first
-  # rendering, so this waits for render.
-  identity-inputs:
+  # What the profile's PostgreSQL reads: its certificate from the profile's authority, its client
+  # authentication, the password of its superuser and one for each deployable's role and Keycloak's,
+  # each created once. It runs as root, without a network, because it reads the authority's key, which
+  # is render's, and hands its files to PostgreSQL's user.
+  postgres-inputs:
     image: ${TOOLING_IMAGE}
     profiles: [identity]
-    command: [identity]
+    command: [postgres, identity, keycloak]
     depends_on:
       render:
         condition: service_completed_successfully
     network_mode: none
     volumes:
+      - ./state:/state:ro
+      - ./postgres:/postgres
+
+  # The shared cluster of the profile, one server, on which each deployable and Keycloak have a
+  # database of their own (ADR 0036). It takes connections over TLS alone.
+  postgres:
+    image: ${POSTGRES_IMAGE:-}
+    profiles: [identity]
+    depends_on:
+      postgres-inputs:
+        condition: service_completed_successfully
+        restart: true
+    restart: unless-stopped
+    command: [postgres, -c, ssl=on, -c, ssl_cert_file=/run/postgres/tls/postgres.crt, -c, ssl_key_file=/run/postgres/tls/postgres.key,
+              -c, hba_file=/run/postgres/pg_hba.conf]
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/postgres/superuser-password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready --host 127.0.0.1 --username postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    networks: [postgres]
+    ports:
+      - "${HOST_GATEWAY}:5432:5432"
+    volumes:
+      - ./postgres:/run/postgres:ro
+      - postgres:/var/lib/postgresql
+
+  # Gives each role its database at every start, so that a deployable that a later set switches on
+  # gets one too.
+  postgres-roles:
+    image: ${POSTGRES_IMAGE:-}
+    profiles: [identity]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    user: "70:70"
+    entrypoint: [/bin/sh, /postgres-roles.sh]
+    networks: [postgres-roles]
+    extra_hosts:
+      - postgres:host-gateway
+    volumes:
+      - ./postgres:/postgres:ro
+      - ./postgres-roles.sh:/postgres-roles.sh:ro
+
+  # Kafka's controller, a process of its own (ADR 0029), which the broker alone reaches, on the network
+  # that the two share. Both carry the profile's one cluster ID.
+  kafka-controller:
+    image: ${KAFKA_IMAGE:-}
+    profiles: [identity]
+    restart: unless-stopped
+    environment:
+      CLUSTER_ID: Q29udGVseXNDb21wb3NlMQ
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: controller
+      KAFKA_LISTENERS: CONTROLLER://0.0.0.0:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-controller:9093
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-controller localhost:9093 describe --status >/dev/null 2>&1"]
+      interval: 3s
+      timeout: 10s
+      retries: 40
+    networks: [kafka]
+    volumes:
+      - kafka-controller:/var/lib/kafka/data
+
+  # One broker, without TLS in this profile (Identity's design, section 15), which advertises the
+  # address at which the profile's services reach it.
+  kafka:
+    image: ${KAFKA_IMAGE:-}
+    profiles: [identity]
+    restart: unless-stopped
+    depends_on:
+      kafka-controller:
+        condition: service_healthy
+    environment:
+      CLUSTER_ID: Q29udGVseXNDb21wb3NlMQ
+      KAFKA_NODE_ID: "2"
+      KAFKA_PROCESS_ROLES: broker
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://host.docker.internal:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-controller:9093
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 3s
+      timeout: 10s
+      retries: 40
+    networks: [kafka]
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - "${HOST_GATEWAY}:9092:9092"
+    volumes:
+      - kafka:/var/lib/kafka/data
+
+  # The topic of Identity's principal family, with the retention of 15 days on which a restore's
+  # re-application relies (Identity ADR 0008), which Event Center is to govern (issue 53). Identity
+  # reads the topic at every start, before it reports ready, and creates none.
+  identity-topic:
+    image: ${KAFKA_IMAGE:-}
+    profiles: [identity]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      # 15 days in milliseconds.
+      RETENTION_MS: "1296000000"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - >-
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server host.docker.internal:9092 --create --if-not-exists
+        --topic identity.principal --partitions 3 --replication-factor 1 --config retention.ms=$$RETENTION_MS &&
+        /opt/kafka/bin/kafka-configs.sh --bootstrap-server host.docker.internal:9092 --alter
+        --entity-type topics --entity-name identity.principal --add-config retention.ms=$$RETENTION_MS
+    networks: [identity-topic]
+    extra_hosts:
+      - host.docker.internal:host-gateway
+
+  # Mailpit's certificate, for the name mailpit, from the profile's authority.
+  mailpit-inputs:
+    image: ${TOOLING_IMAGE}
+    profiles: [identity]
+    command: [mailpit]
+    depends_on:
+      render:
+        condition: service_completed_successfully
+    network_mode: none
+    volumes:
+      - ./state:/state:ro
+      - ./mailpit:/mailpit
+
+  # The profile's mail server, which takes every mail that Keycloak sends over STARTTLS and keeps it
+  # for the evaluator's eyes on its web page, on the host's loopback address alone.
+  mailpit:
+    image: ${MAILPIT_IMAGE:-}
+    profiles: [identity]
+    depends_on:
+      mailpit-inputs:
+        condition: service_completed_successfully
+        restart: true
+    restart: unless-stopped
+    environment:
+      MP_SMTP_TLS_CERT: /run/mailpit/tls/mailpit.crt
+      MP_SMTP_TLS_KEY: /run/mailpit/tls/mailpit.key
+      MP_SMTP_REQUIRE_STARTTLS: "true"
+    networks: [mailpit]
+    ports:
+      - "${HOST_GATEWAY}:1025:1025"
+      - "127.0.0.1:8025:8025"
+    volumes:
+      - ./mailpit:/run/mailpit:ro
+
+  # What Keycloak reads: its certificate, its options, the password of its first administrator, the
+  # copy of its database role's password, and the theme and the list of passwords that the tooling
+  # image holds for it (Identity ADR 0001). It runs as root, to read the authority's key and
+  # PostgreSQL's passwords, and to hand the files to Keycloak's user.
+  keycloak-inputs:
+    image: ${TOOLING_IMAGE}
+    profiles: [identity]
+    command: [keycloak]
+    depends_on:
+      postgres-inputs:
+        condition: service_completed_successfully
+    network_mode: none
+    volumes:
       - ./installation.yaml:/etc/contelys/installation.yaml:ro
       - ./state:/state:ro
+      - ./postgres/roles:/postgres-roles:ro
+      - ./keycloak:/keycloak
+
+  # The stock image at the test baseline (Identity's design, section 09), with its database on the
+  # profile's PostgreSQL. Edge publishes its sign-in pages on the authentication hostname, and Identity
+  # reaches it directly. Its management port is never published.
+  keycloak:
+    image: ${KEYCLOAK_IMAGE:-}
+    profiles: [identity]
+    depends_on:
+      keycloak-inputs:
+        condition: service_completed_successfully
+        restart: true
+      postgres-roles:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        KC_DB_PASSWORD="$$(cat /run/keycloak/database-password)"
+        KC_BOOTSTRAP_ADMIN_USERNAME=admin KC_BOOTSTRAP_ADMIN_PASSWORD="$$(cat /run/keycloak/admin-password)"
+        exec /opt/keycloak/bin/kc.sh --config-file=/run/keycloak/keycloak.conf start
+    # Keycloak is healthy once its readiness endpoint answers 200, after its bootstrap: until then an
+    # open port answers every request 503. The body lists each check's own status, so only the status
+    # line tells.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          grep -q '^HTTP/1.[01] 200 ' <&3
+      interval: 3s
+      timeout: 3s
+      retries: 100
+    networks: [keycloak]
+    extra_hosts:
+      - postgres:host-gateway
+      - mailpit:host-gateway
+      - edge:host-gateway
+    ports:
+      - "${HOST_GATEWAY}:8445:8443"
+    volumes:
+      - ./keycloak:/run/keycloak:ro
+      - ./keycloak/themes/contelys:/opt/keycloak/themes/contelys:ro
+      - ./keycloak/password-blacklists:/opt/keycloak/data/password-blacklists:ro
+
+  # Applies the application realm from the tooling image (ADR 0058), with the variables that
+  # keycloak-inputs wrote, the evaluator's SMTP setting and the secrets of the two clients that
+  # identity-inputs created. It mounts their directory alone, not Identity's signing keys, and runs as
+  # root, because it reads files of Identity's and of Keycloak's user. A second run changes nothing.
+  realm:
+    image: ${TOOLING_IMAGE}
+    profiles: [identity]
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      identity-inputs:
+        condition: service_completed_successfully
+    command: [realm, /keycloak/realm-variables.yaml, /etc/contelys/smtp.yaml]
+    environment:
+      SSL_CERT_FILE: /keycloak/tls/ca.crt
+    networks: [realm]
+    extra_hosts:
+      - keycloak:host-gateway
+    volumes:
+      - ./smtp.yaml:/etc/contelys/smtp.yaml:ro
+      - ./smtp-password:/etc/contelys/smtp-password:ro
+      - ./identity/secrets/keycloak:/identity/keycloak:ro
+      - ./keycloak:/keycloak:ro
+
+  # Writes what Identity's instance reads, from the tooling image of the set (ADR 0058): its
+  # certificate from the profile's certificate authority, the signing keys and the client secrets
+  # that the evaluation profile creates once for it, the copy of its database role's password, the
+  # access files of the deployables that the manifest pins and its configuration. It runs as root,
+  # without a network, because it reads the authority's key, which is render's, and hands its files to
+  # Identity's user.
+  identity-inputs:
+    image: ${TOOLING_IMAGE}
+    profiles: [identity]
+    command: [identity]
+    depends_on:
+      postgres-inputs:
+        condition: service_completed_successfully
+    network_mode: none
+    environment:
+      IDENTITY_DATABASE_URL: postgres://identity@postgres:5432/identity?sslmode=verify-full&sslrootcert=/etc/identity/tls/ca.crt
+      IDENTITY_DATABASE_PASSWORD_FILE: /postgres-roles/identity
+      IDENTITY_KAFKA_BROKERS: host.docker.internal:9092
+      IDENTITY_KEYCLOAK_URL: https://keycloak:8445
+      IDENTITY_EDGE_URL: https://edge:9444
+    volumes:
+      - ./installation.yaml:/etc/contelys/installation.yaml:ro
+      - ./state:/state:ro
+      - ./postgres/roles:/postgres-roles:ro
       - ./identity:/identity
 
+  # An operator disables, enables or erases a principal with the instance's configuration (Identity's
+  # design, section 07):
+  #
+  #   docker compose exec identity /identity disable -config /etc/identity/config.yaml \
+  #     -principal <identifier> -reason <reason> -operator <name>
   identity:
     image: ${IDENTITY_IMAGE:-}
     profiles: [identity]
@@ -100,19 +378,37 @@ services:
       identity-inputs:
         condition: service_completed_successfully
         restart: true
+      postgres-roles:
+        condition: service_completed_successfully
+      identity-topic:
+        condition: service_completed_successfully
     restart: unless-stopped
     # Identity ends its requests within 10 s and then sends its last spans for up to 5 s.
     stop_grace_period: 20s
     networks: [identity]
     extra_hosts:
       - host.docker.internal:host-gateway
-    # The other services reach Identity here, and verify its certificate for the name identity
-    # (ADR 0039).
+      - postgres:host-gateway
+      - keycloak:host-gateway
+      - edge:host-gateway
+    # Edge and Keycloak reach Identity here, and verify its certificate for the name identity.
     ports:
       - "${HOST_GATEWAY}:8444:8443"
     volumes:
       - ./identity:/etc/identity:ro
 
+volumes:
+  postgres: {}
+  kafka-controller: {}
+  kafka: {}
+
 networks:
   edge: {}
+  postgres: {}
+  postgres-roles: {}
+  kafka: {}
+  identity-topic: {}
+  mailpit: {}
+  keycloak: {}
+  realm: {}
   identity: {}

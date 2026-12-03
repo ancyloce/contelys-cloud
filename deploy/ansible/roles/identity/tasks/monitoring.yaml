@@ -1,0 +1,32 @@
+# Identity's part on the monitoring hosts: its alert rules, where the platform's Prometheus loads them,
+# and its targets, Identity's listener on each host, which the blackbox_exporter probes and Prometheus
+# scrapes for /metrics (Identity's design, section 12; ADR 0066; issue 19 of the phase 1 platform).
+- name: The directories of the rules and the targets
+  ansible.builtin.file:
+    path: "{{ identity_prometheus_etc }}/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [rules, targets]
+
+- name: Identity's alert rules
+  ansible.builtin.copy:
+    src: "{{ contelys_set }}/alerts/identity.rules.yaml"
+    dest: "{{ identity_prometheus_etc }}/rules/identity.rules.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Identity's targets
+  ansible.builtin.copy:
+    content: |
+      # Written by Ansible (deploy/ansible/roles/identity): Identity's listener on each host. Each one
+      # presents a certificate for the name identity from the installation's authority.
+      {{ [{'targets': groups['identity'] | map('extract', hostvars, 'internal_address')
+                      | map('regex_replace', '$', ':' ~ identity_port) | sort,
+           'labels': {'deployable': 'identity', 'server_name': 'identity'}}] | to_nice_yaml(indent=2) }}
+    dest: "{{ identity_prometheus_etc }}/targets/identity.yaml"
+    owner: root
+    group: root
+    mode: "0644"

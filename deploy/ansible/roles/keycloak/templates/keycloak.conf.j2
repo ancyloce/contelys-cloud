@@ -1,0 +1,22 @@
+# Written by Ansible (deploy/ansible/roles/keycloak): the options that the platform team owns (Identity's
+# design, section 09; issue 57 of the phase 1 platform).
+hostname=https://{{ authentication_hostname }}
+hostname-backchannel-dynamic=false
+http-enabled=false
+https-certificate-file=/run/keycloak/tls/keycloak.crt
+https-certificate-key-file=/run/keycloak/tls/keycloak.key
+# The installation's authority, for Edge's internal listener and the mail server.
+truststore-paths=/run/keycloak/tls/ca.crt
+# Forwarded headers count only from Edge's hosts.
+proxy-headers=xforwarded
+proxy-trusted-addresses={{ groups['edge'] | map('extract', hostvars, 'internal_address') | sort | join(',') }}
+db=postgres
+db-url=jdbc:postgresql://{{ postgres_address }}/keycloak?sslmode=verify-full&sslrootcert=/run/keycloak/tls/ca.crt
+db-username=keycloak
+health-enabled=true
+# The health endpoints answer in plain HTTP on the container's loopback only, for its health check.
+http-management-scheme=http
+http-management-host=127.0.0.1
+# The other servers of the cluster reach this one at its host's address, on the published ports.
+cache-embedded-network-external-address={{ internal_address }}
+cache-embedded-network-external-port={{ keycloak_transport_port }}

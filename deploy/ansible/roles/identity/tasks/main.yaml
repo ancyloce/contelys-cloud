@@ -1,0 +1,146 @@
+# Identity on every host of the group identity, which holds two hosts at least (Identity's design,
+# section 12). Every secret reaches an instance as a file (ADR 0020), with the access files of the
+# deployables that the set installs and the digests of their secrets in its configuration (section
+# 06). The play runs one host at a time, and each instance starts again when what it reads changes.
+- name: The inventory gives what Identity needs
+  ansible.builtin.assert:
+    that:
+      - groups['identity'] | length >= 2
+      - contelys_manifest.deployables.identity.digest is string
+      - contelys_manifest.deployables.identity.digest is match('^sha256:')
+      - application_hostname is defined
+      - authentication_hostname is defined
+      - postgres_address is defined
+      - kafka_brokers | default([]) | length > 0
+      - edge_internal_url is defined
+      - identity_database_password is defined
+      - identity_internal_signing_key is defined
+      - identity_workload_signing_key is defined
+      - identity_client_secret is defined
+      - identity_admin_client_secret is defined
+    fail_msg: >-
+      Identity runs on two hosts of the group identity at least, from an image that the version
+      manifest pins. The inventory names application_hostname, authentication_hostname,
+      postgres_address, kafka_brokers and edge_internal_url, and its encrypted group variables hold
+      identity_database_password and the four secrets that tooling secrets identity creates
+    quiet: true
+
+- name: The directories that Identity reads
+  ansible.builtin.file:
+    path: "{{ identity_etc }}/{{ item }}"
+    state: directory
+    owner: "{{ identity_user }}"
+    group: "{{ identity_user }}"
+    mode: "0700"
+  loop: ["", tls, secrets, secrets/keycloak, access]
+
+- name: Identity's certificate, for the name identity
+  ansible.builtin.include_role:
+    name: certificate
+  vars:
+    certificate_name: identity
+    certificate_dir: "{{ identity_etc }}/tls"
+    certificate_owner: "{{ identity_user }}"
+    certificate_group: "{{ identity_user }}"
+
+- name: Identity's secrets
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ identity_etc }}/secrets/{{ item.name }}"
+    owner: "{{ identity_user }}"
+    group: "{{ identity_user }}"
+    mode: "0400"
+  loop:
+    - {name: database-password, content: "{{ identity_database_password }}"}
+    - {name: internal-signing-key.pem, content: "{{ identity_internal_signing_key }}"}
+    - {name: workload-signing-key.pem, content: "{{ identity_workload_signing_key }}"}
+    - {name: keycloak/client-secret, content: "{{ identity_client_secret }}"}
+    - {name: keycloak/admin-client-secret, content: "{{ identity_admin_client_secret }}"}
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+
+# A deployable that the installation does not run would be registered from its access file, and a
+# disable would wait for its acknowledgement for ever (Identity's design, section 07).
+- name: The deployables that the set installs, by the images that the manifest pins
+  ansible.builtin.set_fact:
+    identity_access: >-
+      {{ query('ansible.builtin.fileglob', contelys_set ~ '/access/*.yaml')
+         | map('basename') | map('regex_replace', '\.yaml$', '')
+         | select('in', contelys_manifest.deployables | dict2items
+                        | rejectattr('value.digest', 'none') | selectattr('value.digest', 'match', '^sha256:')
+                        | map(attribute='key') | list)
+         | sort }}
+
+- name: The access files of those deployables
+  ansible.builtin.copy:
+    src: "{{ contelys_set }}/access/{{ item }}.yaml"
+    dest: "{{ identity_etc }}/access/{{ item }}.yaml"
+    owner: "{{ identity_user }}"
+    group: "{{ identity_user }}"
+    mode: "0400"
+  loop: "{{ identity_access }}"
+
+- name: The access files in place
+  ansible.builtin.find:
+    paths: "{{ identity_etc }}/access"
+  register: identity_access_present
+
+- name: No access file of a deployable that the set does not install
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ identity_access_present.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  when: (item.path | basename | regex_replace('\.yaml$', '')) not in identity_access
+
+- name: Identity's configuration
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ identity_etc }}/config.yaml"
+    owner: "{{ identity_user }}"
+    group: "{{ identity_user }}"
+    mode: "0400"
+
+- name: The digest of what Identity reads, whose change starts it again
+  ansible.builtin.shell: >-
+    set -o pipefail &&
+    find {{ identity_etc }} -type f | sort | xargs sha256sum | sha256sum | cut -d ' ' -f 1
+  register: identity_inputs
+  changed_when: false
+
+# No other container shares Identity's network, so another container of the host reaches it only through
+# its published port, where the network rules decide (decision 2 of Identity's ticket 22).
+- name: Identity's own Docker network
+  community.docker.docker_network:
+    name: identity
+
+- name: Identity runs
+  community.docker.docker_container:
+    name: identity
+    image: "{{ identity_image }}"
+    state: started
+    restart_policy: unless-stopped
+    network_mode: identity
+    networks:
+      - name: identity
+    published_ports:
+      - "{{ identity_port }}:8443"
+    etc_hosts: "{{ contelys_hosts }}"
+    volumes:
+      - "{{ identity_etc }}:/etc/identity:ro"
+    labels:
+      contelys.inputs: "{{ identity_inputs.stdout }}"
+    # Identity ends its requests within 10 s and then sends its last spans for up to 5 s.
+    stop_timeout: 20
+
+# The image's health check asks the readiness endpoint, so a host is done once its instance can decide
+# admission, before the next host's instance starts again.
+- name: Identity is ready
+  community.docker.docker_container_info:
+    name: identity
+  register: identity_state
+  until: identity_state.container.State.Health.Status == 'healthy'
+  retries: 40
+  delay: 3

@@ -1,0 +1,74 @@
+# One Keycloak server applies the application realm with the play of the tooling image, as the
+# single-VM profile does (ADR 0058; issue 57 of the phase 1 platform). The play runs on the server's own
+# host, because the Admin API answers on the internal network only, and trusts the installation's
+# authority alone. A second run changes nothing.
+- name: The directory of the play's inputs
+  ansible.builtin.file:
+    path: "{{ contelys_etc }}/realm"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: The variables of the play, and the installation's authority
+  ansible.builtin.template:
+    src: realm-variables.yaml.j2
+    dest: "{{ contelys_etc }}/realm/variables.yaml"
+    owner: root
+    group: root
+    mode: "0400"
+
+- name: The installation's authority, against which the play verifies Keycloak
+  ansible.builtin.copy:
+    src: "{{ contelys_inventory }}/ca.crt"
+    dest: "{{ contelys_etc }}/realm/ca.crt"
+    owner: root
+    group: root
+    mode: "0400"
+
+- name: The installation's SMTP setting, which Notifications shares
+  ansible.builtin.copy:
+    content: >-
+      {{ {'smtp': smtp | combine({'password_file': '/realm/smtp-password'} if smtp_password is defined else {})}
+         | to_nice_yaml }}
+    dest: "{{ contelys_etc }}/realm/smtp.yaml"
+    owner: root
+    group: root
+    mode: "0400"
+
+- name: The secrets that the play reads
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ contelys_etc }}/realm/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "0400"
+  loop:
+    - {name: admin-password, content: "{{ keycloak_admin_password }}"}
+    - {name: identity-client-secret, content: "{{ hostvars[groups['identity'] | first]['identity_client_secret'] }}"}
+    - {name: identity-admin-client-secret, content: "{{ hostvars[groups['identity'] | first]['identity_admin_client_secret'] }}"}
+    - {name: smtp-password, content: "{{ smtp_password | default('') }}"}
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+
+- name: The tooling image applies the realm
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --network=host
+      - --add-host=keycloak:{{ internal_address }}
+      - --volume={{ contelys_etc }}/realm:/realm:ro
+      - --env=SSL_CERT_FILE=/realm/ca.crt
+      - "{{ contelys_tooling_image }}"
+      - realm
+      - /realm/variables.yaml
+      - /realm/smtp.yaml
+  register: realm_play
+  changed_when: realm_play.stdout is not search('changed=0 ')
+
+- name: What the play did
+  ansible.builtin.debug:
+    msg: "{{ realm_play.stdout_lines | select('search', 'ok=') | list }}"

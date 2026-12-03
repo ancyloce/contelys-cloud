@@ -1,0 +1,10 @@
+# Written by Ansible from the inventory (deploy/ansible/roles/edge): the instances of each deployable that
+# Edge routes to, one on every host of its group, at the address at which the other hosts reach that
+# host and the port that it publishes. Edge verifies each one's certificate for the name of its slug
+# (ADR 0039).
+{% for upstream in edge_upstreams if upstream.group in groups %}
+{{ upstream.group }}:
+{%   for host in groups[upstream.group] | sort %}
+  - {address: {{ hostvars[host].internal_address }}, port: {{ upstream.port }}, weight: 1}
+{%   endfor %}
+{% endfor %}

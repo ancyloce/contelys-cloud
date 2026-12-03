@@ -1,0 +1,31 @@
+# What every role of the installation reads. A value here is a default, which the operator's inventory
+# may replace.
+
+# The tested set that the tooling image carries (ADR 0058), and its version manifest.
+contelys_set: /opt/contelys
+contelys_manifest: "{{ lookup('ansible.builtin.file', contelys_set ~ '/version-manifest.yaml') | from_yaml }}"
+# The configuration revision: the commit of the parent repository that the tooling image was built
+# from.
+contelys_revision: "{{ lookup('ansible.builtin.env', 'COMMIT') }}"
+# The registry of the deployables' images, and the tooling image itself, which the hosts pull. An
+# installation with a mirror names it here.
+contelys_registry: "{{ lookup('ansible.builtin.env', 'REGISTRY') }}"
+contelys_tooling_image: "{{ lookup('ansible.builtin.env', 'TOOLING_IMAGE') }}"
+# The operator's inventory, with the installation's certificate authority, as the tooling image mounts
+# it.
+contelys_inventory: /inventory
+# Names that the hosts' resolver does not know, by the address that each container finds them at in
+# its /etc/hosts, such as {kafka: 10.0.0.21}. An installation whose internal DNS knows them leaves it
+# empty.
+contelys_hosts: {}
+# Where each host keeps what the installation writes for it.
+contelys_etc: /etc/contelys
+
+# The port at which a host publishes each listener, which the roles of the containers, the network
+# rules, Edge's instances file and the monitoring all read. Edge's internal listener is at the port of
+# edge_internal_url.
+identity_port: 8444
+keycloak_port: 8445
+# Keycloak's cluster transport, and the failure detection that JGroups runs 50000 ports above it.
+keycloak_transport_port: 7800
+keycloak_failure_detection_port: "{{ keycloak_transport_port | int + 50000 }}"
