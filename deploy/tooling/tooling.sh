@@ -142,17 +142,24 @@ compose() {
     sha256:*) ;;
     *) fail "compose: the version manifest pins no image of edge" ;;
   esac
-  # A deployable runs once the manifest pins its image: the set's Compose profile of the same name is
-  # switched on, with the infrastructure products that it needs. Identity needs PostgreSQL, Kafka,
-  # Keycloak, which applies the realm, and Mailpit, through which Keycloak sends its links.
+  # A deployable runs once the manifest pins its image: the set's Compose profile of the same name joins
+  # the profiles that are switched on, and its image and those of the infrastructure products that it
+  # needs join the environment. Identity needs PostgreSQL, Kafka, Keycloak, which applies the realm,
+  # and Mailpit, through which Keycloak sends its links.
   profiles=""
+  images=""
   if pinned identity; then
-    profiles=identity
-    identity="$REGISTRY/identity@$(digest identity)"
+    profiles="${profiles:+$profiles,}identity"
     postgres=$(product postgres)
     kafka=$(product kafka)
     keycloak=$(product keycloak)
     mailpit=$(product mailpit)
+    images="${images:+$images
+}IDENTITY_IMAGE=$REGISTRY/identity@$(digest identity)
+POSTGRES_IMAGE=$postgres
+KAFKA_IMAGE=$kafka
+KEYCLOAK_IMAGE=$keycloak
+MAILPIT_IMAGE=$mailpit"
   fi
   cp "$SET/compose/compose.yaml" "$SET/compose/postgres-roles.sh" "$out/"
   # The instances file holds the entries of the shipped one that name no Compose profile, and those
@@ -177,11 +184,7 @@ compose() {
     echo "EDGE_IMAGE=$REGISTRY/edge@$edge"
     if [ -n "$profiles" ]; then
       echo "COMPOSE_PROFILES=$profiles"
-      echo "IDENTITY_IMAGE=$identity"
-      echo "POSTGRES_IMAGE=$postgres"
-      echo "KAFKA_IMAGE=$kafka"
-      echo "KEYCLOAK_IMAGE=$keycloak"
-      echo "MAILPIT_IMAGE=$mailpit"
+      echo "$images"
     fi
     echo "HOST_GATEWAY=$(gateway)"
     echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)"
@@ -329,8 +332,7 @@ keycloak() {
   issue /keycloak/tls keycloak keycloak
   cp "$CA/ca.crt" /keycloak/tls/ca.crt
   once /keycloak/admin-password openssl rand -hex 32
-  cp /postgres-roles/keycloak /keycloak/database-password.new
-  mv /keycloak/database-password.new /keycloak/database-password
+  replace /keycloak/database-password < /postgres-roles/keycloak
   # The theme and the list of passwords of the realm, which every Keycloak server mounts (Identity ADR
   # 0001). Keycloak's container mounts their directories, so they are filled again in place.
   mkdir -p /keycloak/themes/contelys /keycloak/password-blacklists
@@ -387,17 +389,13 @@ once() {
 }
 
 identity() {
-  [ -d "$IDENTITY" ] || fail "identity: mount the directory that Identity's instance reads at $IDENTITY"
+  inputs identity "$IDENTITY"
   [ -n "${IDENTITY_DATABASE_URL:-}" ] && [ -n "${IDENTITY_KAFKA_BROKERS:-}" ] && [ -n "${IDENTITY_KEYCLOAK_URL:-}" ] && [ -n "${IDENTITY_EDGE_URL:-}" ] ||
     fail "identity: IDENTITY_DATABASE_URL, IDENTITY_KAFKA_BROKERS, IDENTITY_KEYCLOAK_URL and IDENTITY_EDGE_URL name what Identity reaches, which the profile does not hold yet"
   [ -s "${IDENTITY_DATABASE_PASSWORD_FILE:-}" ] ||
     fail "identity: IDENTITY_DATABASE_PASSWORD_FILE names the file that holds the password of Identity's database role"
-  [ -f "$CA/ca.key" ] || fail "identity: the profile has no certificate authority yet, which the first rendering creates"
   hostnames identity
-  # No other user of the host reads anything here, at any moment of the writing.
-  umask 077
   chown "$IDENTITY_USER:$IDENTITY_USER" "$IDENTITY"
-  chmod 700 "$IDENTITY"
 
   # Identity's certificate, for the name identity, and the authority that it trusts (ADR 0039).
   issue "$IDENTITY/tls" identity identity
@@ -411,8 +409,7 @@ identity() {
   once "$IDENTITY/secrets/keycloak/client-secret" openssl rand -hex 32
   once "$IDENTITY/secrets/keycloak/admin-client-secret" openssl rand -hex 32
   # The password of Identity's database role, which the database's side creates.
-  cp "$IDENTITY_DATABASE_PASSWORD_FILE" "$IDENTITY/secrets/database-password.new"
-  mv "$IDENTITY/secrets/database-password.new" "$IDENTITY/secrets/database-password"
+  replace "$IDENTITY/secrets/database-password" < "$IDENTITY_DATABASE_PASSWORD_FILE"
   # The access files of the deployables that the manifest pins, which Identity reads as configuration
   # (ADR 0058). A deployable that the installation does not run would otherwise be registered, and a
   # disable would wait for its acknowledgement for ever (design section 07).
@@ -426,7 +423,7 @@ identity() {
   mv "$IDENTITY/access.new" "$IDENTITY/access"
   # The configuration, at the revision of the set. No deployable of the profile requests workload
   # tokens with a secret yet, so no digest is listed.
-  cat > "$IDENTITY/config.yaml.new" <<CONFIG
+  replace "$IDENTITY/config.yaml" <<CONFIG
 revision: $COMMIT
 listen: ":8443"
 tls:
@@ -455,7 +452,6 @@ edge:
 access_files: /etc/identity/access
 secret_digests: {}
 CONFIG
-  mv "$IDENTITY/config.yaml.new" "$IDENTITY/config.yaml"
   chown -R "$IDENTITY_USER:$IDENTITY_USER" "$IDENTITY"
   chmod -R go-rwx "$IDENTITY"
 }
