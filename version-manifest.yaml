@@ -7,7 +7,7 @@ deployables:
   collaboration: {version: null, digest: null}
   components: {version: null, digest: null}
   content: {version: null, digest: null}
-  edge: {version: v0.1.1, digest: sha256:185c5abb7a4448e558b41e33902cd81be8a9f358b781ca1b2eca694b6678fe23}
+  edge: {version: v0.1.2, digest: sha256:75e8faf453eb4926517ede0d2f00bd019d7ce892c94b85b459f23997f528e8b5}
   event-center: {version: null, digest: null}
   identity: {version: null, digest: null}
   notifications: {version: null, digest: null}
