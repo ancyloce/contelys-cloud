@@ -7,6 +7,9 @@
 !deploy/compose/compose.yaml
 !deploy/compose/instances.yaml
 !deploy/compose/installation.yaml
+!deploy/compose/smtp.yaml
+!deploy/compose/postgres-roles.sh
+!deploy/ansible
 !deploy/tooling/tooling.sh
 !platform/edge/go.mod
 !platform/edge/go.sum
@@ -14,6 +17,7 @@
 !platform/edge/internal
 !services/*/route-fragment.yaml
 !services/identity/realm
+!services/identity/alerts/identity.rules.yaml
 !services/identity/test/scenario/ansible/requirements.txt
 !services/identity/test/scenario/ansible/requirements.yml
 !platform/*/route-fragment.yaml

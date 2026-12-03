@@ -11,20 +11,55 @@
 #                             its internal and control listeners on the host's loopback address
 #   tooling apply             renders, then confirms: a route change
 #   tooling certificate <name>  issues a certificate for the workload <name> from the authority
+#   tooling postgres <role>...  writes what the profile's PostgreSQL reads into /postgres: its
+#                             certificate, its client authentication, which takes TLS alone, the
+#                             password of its superuser and one password for each role, each created
+#                             once. Each role gets a database of its own (ADR 0036). It runs as root,
+#                             after the first rendering
+#   tooling keycloak          writes what the profile's Keycloak reads into /keycloak: its certificate,
+#                             its options, the password of its first administrator, which it creates
+#                             once, the copy of its database role's password, the theme and the list
+#                             of passwords of the realm, and the variables with which the realm's play
+#                             applies the application realm. The mail server is the profile's Mailpit,
+#                             unless the project holds smtp.yaml, the evaluator's own SMTP setting in
+#                             the play's form. It runs as root, after the first rendering
+#   tooling mailpit           writes the certificate of the profile's Mailpit into /mailpit
 #   tooling identity          writes what Identity's instance of the profile reads into /identity: its
 #                             certificate from the authority, its two signing keys and the secrets of
 #                             its two clients at Keycloak, which it creates once, the access files of
-#                             the set and its configuration. What the profile's other services decide
-#                             comes from the environment: the addresses at which Identity reaches its
-#                             database, Kafka, Keycloak and Edge's internal listener, and the file
-#                             that holds the password of its database role. It runs as root, after
-#                             the first rendering
+#                             the deployables that the manifest pins and its configuration. What the
+#                             profile's other services decide comes from the environment: the
+#                             addresses at which Identity reaches its database, Kafka, Keycloak and
+#                             Edge's internal listener, and the file that holds the password of its
+#                             database role. It runs as root, after the first rendering
 #   tooling realm <file>...   applies Identity's application realm to Keycloak with the play of the set
 #                             (Identity ADR 0001), giving it the variables of each file, in JSON or
 #                             YAML, which the head of the play lists. SSL_CERT_FILE names the
 #                             certificate authority against which the play verifies Keycloak, and the
 #                             play trusts no other (ADR 0039). It runs as any user, and a second run
 #                             changes nothing
+#
+# The commands of the VM profile work on the operator's inventory, mounted at /inventory, whose
+# .sops.yaml names the age recipients to encrypt for. They run as the user who owns the inventory, and
+# those that decrypt need SOPS_AGE_KEY_FILE, the file of the installation's age key (ADR 0020):
+#
+#   tooling ca                creates the installation's certificate authorities once (ADR 0039): the
+#                             root, which lives 10 years, and the issuing authority, which it signs and
+#                             which lives 2 years. ca.crt holds the root's certificate, which every
+#                             workload trusts, issuing.crt the issuing authority's, and ca.sops.yaml its
+#                             key, encrypted. The root's key goes encrypted to root.sops.yaml on the
+#                             offline medium that the operator mounts at /offline, and nowhere else
+#   tooling secrets <slug>    creates the secrets of identity or keycloak once, encrypted in
+#                             group_vars/<slug>/secrets.sops.yaml: Identity's two signing keys and the
+#                             secrets of its two clients at Keycloak, or the password of Keycloak's first
+#                             administrator
+#   tooling sign <name>       reads the certificate in place for the workload <name> on stdin, and prints
+#                             "current" when the issuing authority issued it for <name> and it has more
+#                             than 30 days to run; otherwise a new key, then its certificate and the
+#                             issuing authority's, in PEM. The roles call it
+#   tooling ansible-playbook <playbook> [<argument>...]
+#                             runs a playbook of deploy/ansible against the inventory, such as site.yaml,
+#                             which installs the set, or identity-operation.yaml
 #
 # identity runs as root, because it reads the authority's key and hands its files to Identity's user.
 # render, confirm and certificate run as the user apisix (uid 636), so that Edge can read what they
@@ -41,6 +76,11 @@ CA=$STATE/ca
 CA_DAYS=1825
 DAYS=90
 RENEW_SECONDS=2592000
+# The VM profile's authorities (ADR 0039): the root, whose key stays on the operator's offline medium,
+# and the issuing authority, whose key the inventory holds encrypted.
+ROOT_DAYS=3650
+ISSUING_DAYS=730
+OFFLINE=/offline
 
 # What Identity's instance reads: the directory that it mounts at /etc/identity, and the user of its
 # image.
@@ -52,10 +92,37 @@ fail() {
   exit 1
 }
 
-# digest prints the image digest that the version manifest pins for the deployable $1, quoted as the
-# layout standard writes it or plain.
+# field <name> <key> prints the value of <key> on the manifest's line of the deployable or the
+# infrastructure product <name>, quoted as the layout standard writes it or plain.
+field() {
+  sed -n "s/^  $1: {\(.*\)}[[:space:]]*\$/\1/p" "$SET/version-manifest.yaml" | tr ',' '\n' |
+    sed -n "s/^ *$2: *\"\{0,1\}\([^\"]*\)\"\{0,1\} *\$/\1/p"
+}
+
+# digest prints the image digest that the version manifest pins for the deployable $1.
 digest() {
-  sed -n "s/^  $1: {version: [^,]*, digest: \"\{0,1\}\([^,}\"]*\)\"\{0,1\}[,}].*$/\1/p" "$SET/version-manifest.yaml"
+  field "$1" digest
+}
+
+# pinned succeeds when the version manifest pins an image of the deployable $1: a deployable of the
+# set, which an installation runs.
+pinned() {
+  case $(digest "$1") in
+    sha256:*) return 0 ;;
+  esac
+  return 1
+}
+
+# product prints the image of the infrastructure product $1, by the digest that the manifest pins.
+product() {
+  image=$(field "$1" image)
+  pin=$(digest "$1")
+  case $pin in
+    sha256:*) ;;
+    *) fail "the version manifest pins no image of $1" ;;
+  esac
+  [ -n "$image" ] || fail "the version manifest names no image of $1"
+  echo "$image@$pin"
 }
 
 # gateway prints the address of the default route, which is the Docker host on the default bridge:
@@ -75,18 +142,47 @@ compose() {
     sha256:*) ;;
     *) fail "compose: the version manifest pins no image of edge" ;;
   esac
-  # Identity's image, once the manifest pins one. Its services stay behind the Compose profile
-  # identity until what Identity depends on is in the profile.
-  identity=$(digest identity)
-  cp "$SET/compose/compose.yaml" "$SET/compose/instances.yaml" "$out/"
+  # A deployable runs once the manifest pins its image: the set's Compose profile of the same name is
+  # switched on, with the infrastructure products that it needs. Identity needs PostgreSQL, Kafka,
+  # Keycloak, which applies the realm, and Mailpit, through which Keycloak sends its links.
+  profiles=""
+  if pinned identity; then
+    profiles=identity
+    identity="$REGISTRY/identity@$(digest identity)"
+    postgres=$(product postgres)
+    kafka=$(product kafka)
+    keycloak=$(product keycloak)
+    mailpit=$(product mailpit)
+  fi
+  cp "$SET/compose/compose.yaml" "$SET/compose/postgres-roles.sh" "$out/"
+  # The instances file holds the entries of the shipped one that name no Compose profile, and those
+  # whose profile is switched on.
+  awk -v on=",$profiles," '
+    /^[a-z0-9-]+:/ {
+      keep = 1
+      if (match($0, /# profile [a-z0-9-]+/)) keep = index(on, "," substr($0, RSTART + 10, RLENGTH - 10) ",") > 0
+    }
+    keep || /^#/ { print }
+  ' "$SET/compose/instances.yaml" > "$out/instances.yaml"
   # The installation file is the evaluator's: it is written once and never replaced.
   [ -e "$out/installation.yaml" ] || cp "$SET/compose/installation.yaml" "$out/"
+  # So is the SMTP setting, which names the profile's Mailpit until the evaluator names a server of
+  # their own, and the file for that server's password.
+  if [ -n "$profiles" ]; then
+    [ -e "$out/smtp.yaml" ] || cp "$SET/compose/smtp.yaml" "$out/"
+    [ -e "$out/smtp-password" ] || (umask 077 && : > "$out/smtp-password")
+  fi
   {
     echo "TOOLING_IMAGE=$TOOLING_IMAGE"
     echo "EDGE_IMAGE=$REGISTRY/edge@$edge"
-    case $identity in
-      sha256:*) echo "IDENTITY_IMAGE=$REGISTRY/identity@$identity" ;;
-    esac
+    if [ -n "$profiles" ]; then
+      echo "COMPOSE_PROFILES=$profiles"
+      echo "IDENTITY_IMAGE=$identity"
+      echo "POSTGRES_IMAGE=$postgres"
+      echo "KAFKA_IMAGE=$kafka"
+      echo "KEYCLOAK_IMAGE=$keycloak"
+      echo "MAILPIT_IMAGE=$mailpit"
+    fi
     echo "HOST_GATEWAY=$(gateway)"
     echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)"
   } > "$out/.env"
@@ -156,9 +252,21 @@ render() {
   # Edge's own certificate, for the name edge, serves its internal listener.
   issue "$STATE/secrets" edge edge
   cp "$CA/ca.crt" "$STATE/secrets/ca.crt"
+  # The route fragments of the deployables that the installation runs: those whose image the manifest
+  # pins, which Edge refuses without instances, and those that the instances file lists. The set
+  # carries the fragment of every deployable, also of one that has no version yet.
+  fragments=$(mktemp -d)
+  for dir in "$SET"/fragments/*; do
+    [ -d "$dir" ] || continue
+    slug=${dir##*/}
+    if pinned "$slug" || grep -q "^$slug:" /etc/contelys/instances.yaml; then
+      cp -R "$dir" "$fragments/$slug"
+    fi
+  done
   edge render --instances /etc/contelys/instances.yaml --installation /etc/contelys/installation.yaml \
-    --fragments "$SET/fragments" --contracts "$SET/contracts" --secrets "$STATE/secrets" --revision "$COMMIT" \
+    --fragments "$fragments" --contracts "$SET/contracts" --secrets "$STATE/secrets" --revision "$COMMIT" \
     --image "$EDGE_IMAGE" --out "$STATE/rendered"
+  rm -rf "$fragments"
 }
 
 # confirm reads the fixed-response route of the profile's one Edge instance, named edge in the
@@ -172,6 +280,100 @@ certificate() {
   authority
   issue "$STATE/certs" "$1" "$1"
   cp "$CA/ca.crt" "$STATE/certs/ca.crt"
+}
+
+# inputs <command> <directory> refuses to write a service's inputs without its mounted directory, or
+# before the first rendering has created the profile's certificate authority.
+inputs() {
+  [ -d "$2" ] || fail "$1: mount the directory that the profile's service reads at $2"
+  [ -f "$CA/ca.key" ] || fail "$1: the profile has no certificate authority yet, which the first rendering creates"
+  # No other user of the host reads anything here, at any moment of the writing. Docker creates a
+  # missing directory of a bind mount with mode 0755, so the directory is narrowed too.
+  umask 077
+  chmod 700 "$2"
+}
+
+# replace <file> writes what it reads into the file, which never holds half of it.
+replace() {
+  cat > "$1.new"
+  mv "$1.new" "$1"
+}
+
+postgres() {
+  inputs postgres /postgres
+  issue /postgres/tls postgres postgres
+  cp "$CA/ca.crt" /postgres/tls/ca.crt
+  once /postgres/superuser-password openssl rand -hex 32
+  mkdir -p /postgres/roles
+  for role in "$@"; do
+    case $role in
+      *[!a-z0-9_]* | "") fail "postgres: $role is no name of a database role" ;;
+    esac
+    once "/postgres/roles/$role" openssl rand -hex 32
+  done
+  # The server's own processes use its socket. Every other connection takes TLS and a password.
+  replace /postgres/pg_hba.conf <<HBA
+local all all peer
+hostssl all all all scram-sha-256
+HBA
+  # PostgreSQL reads its key only when its own user owns it, with no bit for others.
+  chown -R 70:70 /postgres
+}
+
+keycloak() {
+  inputs keycloak /keycloak
+  [ -s /postgres-roles/keycloak ] || fail "keycloak: /postgres-roles/keycloak holds no password of Keycloak's database role"
+  hostnames keycloak
+  # Keycloak's certificate carries the name keycloak, which Edge verifies (Identity's design, section
+  # 09), and Keycloak trusts the profile's authority for its mail server and Edge's internal listener.
+  issue /keycloak/tls keycloak keycloak
+  cp "$CA/ca.crt" /keycloak/tls/ca.crt
+  once /keycloak/admin-password openssl rand -hex 32
+  cp /postgres-roles/keycloak /keycloak/database-password.new
+  mv /keycloak/database-password.new /keycloak/database-password
+  # The theme and the list of passwords of the realm, which every Keycloak server mounts (Identity ADR
+  # 0001). Keycloak's container mounts their directories, so they are filled again in place.
+  mkdir -p /keycloak/themes/contelys /keycloak/password-blacklists
+  find /keycloak/themes/contelys -mindepth 1 -delete
+  cp -R "$SET/realm/themes/contelys/." /keycloak/themes/contelys/
+  cp "$SET/realm/password-blacklists/common-passwords.txt" /keycloak/password-blacklists/common-passwords.txt
+  # The options that the platform team owns (Identity's design, section 09). Keycloak publishes nothing
+  # but its HTTPS port, on the gateway address, where Edge and Identity reach it, so the forwarded
+  # headers of any container of the host are taken: the address from which Edge's connection arrives
+  # is that of Keycloak's own network.
+  replace /keycloak/keycloak.conf <<CONF
+hostname=https://$authentication
+hostname-backchannel-dynamic=false
+http-enabled=false
+https-certificate-file=/run/keycloak/tls/keycloak.crt
+https-certificate-key-file=/run/keycloak/tls/keycloak.key
+truststore-paths=/run/keycloak/tls/ca.crt
+proxy-headers=xforwarded
+proxy-trusted-addresses=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+db=postgres
+db-url=jdbc:postgresql://postgres:5432/keycloak?sslmode=verify-full&sslrootcert=/run/keycloak/tls/ca.crt
+db-username=keycloak
+health-enabled=true
+# The health endpoints answer in plain HTTP on the container's loopback only, for its health check.
+http-management-scheme=http
+http-management-host=127.0.0.1
+CONF
+  # The variables of the realm's play, beside the evaluator's SMTP setting, smtp.yaml of the project.
+  replace /keycloak/realm-variables.yaml <<VARIABLES
+keycloak_url: https://keycloak:8445
+keycloak_admin_username: admin
+keycloak_admin_password_file: /keycloak/admin-password
+application_origin: https://$application
+back_channel_logout_url: https://edge:9444/identity/internal/v1/back-channel-logout
+identity_client_secret_file: /identity/keycloak/client-secret
+admin_client_secret_file: /identity/keycloak/admin-client-secret
+VARIABLES
+  chown -R 1000:0 /keycloak
+}
+
+mailpit() {
+  inputs mailpit /mailpit
+  issue /mailpit/tls mailpit mailpit
 }
 
 # once <file> <command>... writes what the command prints into the file, unless the file holds
@@ -211,10 +413,15 @@ identity() {
   # The password of Identity's database role, which the database's side creates.
   cp "$IDENTITY_DATABASE_PASSWORD_FILE" "$IDENTITY/secrets/database-password.new"
   mv "$IDENTITY/secrets/database-password.new" "$IDENTITY/secrets/database-password"
-  # The access files of the set, which Identity reads as configuration (ADR 0058).
+  # The access files of the deployables that the manifest pins, which Identity reads as configuration
+  # (ADR 0058). A deployable that the installation does not run would otherwise be registered, and a
+  # disable would wait for its acknowledgement for ever (design section 07).
   rm -rf "$IDENTITY/access.new"
   mkdir "$IDENTITY/access.new"
-  cp "$SET"/access/*.yaml "$IDENTITY/access.new/"
+  for file in "$SET"/access/*.yaml; do
+    slug=${file##*/}
+    if pinned "${slug%.yaml}"; then cp "$file" "$IDENTITY/access.new/"; fi
+  done
   rm -rf "$IDENTITY/access"
   mv "$IDENTITY/access.new" "$IDENTITY/access"
   # The configuration, at the revision of the set. No deployable of the profile requests workload
@@ -273,6 +480,126 @@ realm() {
     ansible-playbook -i localhost, "$SET/realm/realm.yaml" "$@"
 }
 
+# The operator's inventory of the VM profile.
+INVENTORY=/inventory
+
+# inventory <command> refuses a command of the VM profile without the operator's inventory and the age
+# recipients to encrypt for.
+inventory() {
+  [ -d "$INVENTORY" ] || fail "$1: mount the operator's inventory at $INVENTORY"
+  [ -f "$INVENTORY/.sops.yaml" ] || fail "$1: $INVENTORY/.sops.yaml names no age recipient to encrypt for"
+  # Nothing that a command writes is readable by another user, at any moment of the writing.
+  umask 077
+}
+
+# encrypt <path> [<destination>] encrypts the YAML that it reads for the recipients that the
+# inventory's .sops.yaml names for <path>, and writes it to <destination>, by default <path> in the
+# inventory, which never holds half of it. The plain text never reaches a file.
+encrypt() {
+  to=${2:-$INVENTORY/$1}
+  sops --config "$INVENTORY/.sops.yaml" encrypt --filename-override "$INVENTORY/$1" \
+    --input-type yaml --output-type yaml /dev/stdin > "$to.new"
+  mv "$to.new" "$to"
+}
+
+# indented <key> <command>... prints the command's output as the YAML block <key>.
+indented() {
+  key=$1
+  shift
+  out=$("$@")
+  printf '%s: |\n%s\n' "$key" "$(printf '%s\n' "$out" | sed 's/^/  /')"
+}
+
+installation_ca() {
+  inventory ca
+  if [ -e "$INVENTORY/ca.crt" ] || [ -e "$INVENTORY/ca.sops.yaml" ]; then
+    echo "tooling: the installation has its certificate authority, which stays as it is"
+    return
+  fi
+  [ -d "$OFFLINE" ] || fail "ca: mount the offline medium that is to keep the root authority's key at $OFFLINE"
+  [ ! -e "$OFFLINE/root.sops.yaml" ] || fail "ca: $OFFLINE holds the key of another root authority already"
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  openssl req -x509 -new -noenc -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+    -keyout "$dir/root.key" -out "$dir/ca.crt" -days "$ROOT_DAYS" -subj "/CN=Contelys installation root authority" \
+    -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign"
+  openssl req -x509 -new -noenc -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+    -CA "$dir/ca.crt" -CAkey "$dir/root.key" -keyout "$dir/issuing.key" -out "$dir/issuing.crt" \
+    -days "$ISSUING_DAYS" -subj "/CN=Contelys installation issuing authority" \
+    -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign"
+  indented root_key cat "$dir/root.key" | encrypt root.sops.yaml "$OFFLINE/root.sops.yaml"
+  indented ca_key cat "$dir/issuing.key" | encrypt ca.sops.yaml
+  cp "$dir/issuing.crt" "$INVENTORY/issuing.crt"
+  cp "$dir/ca.crt" "$INVENTORY/ca.crt"
+  chmod 644 "$INVENTORY/issuing.crt" "$INVENTORY/ca.crt"
+  echo "tooling: wrote ca.crt, the root authority's certificate, issuing.crt and ca.sops.yaml, the issuing"
+  echo "authority's certificate and its key encrypted for the recipients of .sops.yaml, and"
+  echo "$OFFLINE/root.sops.yaml, the root authority's key, which stays on the offline medium"
+}
+
+secrets() {
+  inventory secrets
+  file=group_vars/$1/secrets.sops.yaml
+  case $1 in
+    identity | keycloak) ;;
+    *) fail "secrets: tooling creates the secrets of identity and keycloak" ;;
+  esac
+  if [ -e "$INVENTORY/$file" ]; then
+    echo "tooling: $file exists, and stays as it is"
+    return
+  fi
+  mkdir -p "$INVENTORY/group_vars/$1"
+  case $1 in
+    identity)
+      internal=$(indented identity_internal_signing_key openssl genpkey -algorithm ed25519)
+      workload=$(indented identity_workload_signing_key openssl genpkey -algorithm ed25519)
+      printf '%s\n%s\nidentity_client_secret: %s\nidentity_admin_client_secret: %s\n' \
+        "$internal" "$workload" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" | encrypt "$file"
+      ;;
+    keycloak)
+      printf 'keycloak_admin_password: %s\n' "$(openssl rand -hex 32)" | encrypt "$file"
+      ;;
+  esac
+  echo "tooling: wrote $file, encrypted for the recipients of .sops.yaml"
+}
+
+sign() {
+  inventory sign
+  [ -f "$INVENTORY/ca.crt" ] && [ -f "$INVENTORY/issuing.crt" ] && [ -f "$INVENTORY/ca.sops.yaml" ] ||
+    fail "sign: the installation has no certificate authority yet, which tooling ca creates"
+  case $1 in
+    *[!a-z0-9.-]* | "") fail "sign: $1 is no name of a workload" ;;
+  esac
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  cat > "$dir/current.pem"
+  # The first certificate of the file in place is the workload's own. The checks fail quietly: a
+  # certificate that fails one is issued again.
+  if [ -s "$dir/current.pem" ] && openssl x509 -in "$dir/current.pem" -out "$dir/current.crt" 2>/dev/null &&
+    openssl verify -CAfile "$INVENTORY/ca.crt" -untrusted "$INVENTORY/issuing.crt" "$dir/current.crt" >/dev/null 2>&1 &&
+    openssl x509 -in "$dir/current.crt" -noout -checkend "$RENEW_SECONDS" >/dev/null 2>&1 &&
+    openssl x509 -in "$dir/current.crt" -noout -ext subjectAltName 2>/dev/null | grep -Eq "(^|[ ,])DNS:$1(,|\$)"; then
+    echo current
+    return
+  fi
+  sops --config "$INVENTORY/.sops.yaml" decrypt --extract '["ca_key"]' "$INVENTORY/ca.sops.yaml" > "$dir/ca.key"
+  openssl req -x509 -new -noenc -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+    -CA "$INVENTORY/issuing.crt" -CAkey "$dir/ca.key" -keyout "$dir/$1.key" -out "$dir/$1.crt" \
+    -days "$DAYS" -subj "/CN=$1" -addext "subjectAltName=DNS:$1" -addext "basicConstraints=critical,CA:FALSE" \
+    -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=serverAuth,clientAuth"
+  cat "$dir/$1.key" "$dir/$1.crt" "$INVENTORY/issuing.crt"
+}
+
+playbook() {
+  [ -f "$INVENTORY/hosts.yaml" ] || fail "ansible-playbook: mount the operator's inventory, with its hosts.yaml, at $INVENTORY"
+  [ -n "${SOPS_AGE_KEY_FILE:-}" ] && [ -r "$SOPS_AGE_KEY_FILE" ] ||
+    fail "ansible-playbook: SOPS_AGE_KEY_FILE names no age key that decrypts the inventory's secrets"
+  cd "$SET/deploy/ansible"
+  # Ansible runs as the realm's play does: its home is writable for whichever user runs it.
+  HOME=${HOME:-/tmp} ANSIBLE_HOME=/tmp/.ansible ANSIBLE_LOCAL_TEMP=/tmp/.ansible \
+    ANSIBLE_CONFIG="$SET/deploy/ansible/ansible.cfg" exec ansible-playbook -i "$INVENTORY/hosts.yaml" "$@"
+}
+
 case "${1:-}" in
   compose) [ $# -eq 2 ] || fail "usage: tooling compose <dir>"; compose "$2" ;;
   render) [ $# -eq 1 ] || fail "usage: tooling render"; render ;;
@@ -280,7 +607,14 @@ case "${1:-}" in
   # Not render && confirm: within an AND-OR list sh ignores set -e, also in the functions it calls.
   apply) [ $# -eq 1 ] || fail "usage: tooling apply"; render; confirm ;;
   certificate) [ $# -eq 2 ] || fail "usage: tooling certificate <name>"; certificate "$2" ;;
+  postgres) [ $# -ge 2 ] || fail "usage: tooling postgres <role>..."; shift; postgres "$@" ;;
+  keycloak) [ $# -eq 1 ] || fail "usage: tooling keycloak"; keycloak ;;
+  mailpit) [ $# -eq 1 ] || fail "usage: tooling mailpit"; mailpit ;;
   identity) [ $# -eq 1 ] || fail "usage: tooling identity"; identity ;;
   realm) [ $# -ge 2 ] || fail "usage: tooling realm <file of variables>..."; shift; realm "$@" ;;
-  *) fail "usage: tooling compose <dir> | render | confirm | apply | certificate <name> | identity | realm <file>..." ;;
+  ca) [ $# -eq 1 ] || fail "usage: tooling ca"; installation_ca ;;
+  secrets) [ $# -eq 2 ] || fail "usage: tooling secrets identity|keycloak"; secrets "$2" ;;
+  sign) [ $# -eq 2 ] || fail "usage: tooling sign <name>"; sign "$2" ;;
+  ansible-playbook) [ $# -ge 2 ] || fail "usage: tooling ansible-playbook <playbook> [<argument>...]"; shift; playbook "$@" ;;
+  *) fail "usage: tooling compose <dir> | render | confirm | apply | certificate <name> | postgres <role>... | keycloak | mailpit | identity | realm <file>... | ca | secrets identity|keycloak | sign <name> | ansible-playbook <playbook> [<argument>...]" ;;
 esac

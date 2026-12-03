@@ -11,7 +11,11 @@
 # It carries what rendering needs so far: Edge's renderer, the version manifest, the route fragments
 # and the OpenAPI contracts of the set, the Compose profile and OpenSSL for the evaluation profile's
 # certificate authority. Since Identity's ticket 22 it also carries Identity's realm definition, the
-# access files of the set, and ansible-core with the Keycloak collection, which apply the realm.
+# access files of the set, and ansible-core with the Keycloak collection, which apply the realm; the
+# Compose profile's PostgreSQL, Kafka, Keycloak and Mailpit, by the images that the manifest's section
+# infrastructure pins; and the deployment of the VM profile: the playbooks and roles of deploy/ansible
+# with the collections community.docker and community.sops, sops and age for the operator's secrets,
+# the SSH client, and Identity's alert rules.
 
 # Edge's renderer, built from Edge's sub-repository (ADR 0067).
 FROM golang:1.27.0-trixie@sha256:df98008ecd2b0ecc9f0a94d1b07e3564a9c92b555369b33d9b5f60d0765b2db7 AS renderer
@@ -32,6 +36,27 @@ RUN mkdir -p /out/fragments && \
       mkdir -p "/out/fragments/$slug" && cp "$fragment" "/out/fragments/$slug/"; \
     done
 
+# sops and age as their projects publish them, checked against the digests of their releases, with
+# their licences: sops under the MPL-2.0 and age under the BSD-3-Clause. They encrypt and decrypt the
+# operator's secrets of the VM profile, which Git holds encrypted (ADR 0020). sops ships unmodified, and
+# a file beside its licence says where the exact source of its version can be obtained (ADR 0059).
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS secrets
+ADD --checksum=sha256:e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b \
+    https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64 /out/bin/sops
+ADD --checksum=sha256:1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5 \
+    https://raw.githubusercontent.com/getsops/sops/v3.13.3/LICENSE /out/doc/sops/LICENSE
+ADD --checksum=sha256:cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10 \
+    https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz /tmp/age.tar.gz
+RUN tar -xzf /tmp/age.tar.gz -C /tmp && \
+    install -m 0755 /tmp/age/age /tmp/age/age-keygen /out/bin/ && \
+    install -D -m 0644 /tmp/age/LICENSE /out/doc/age/LICENSE && \
+    chmod 0755 /out/bin/sops && \
+    printf '%s\n' \
+      'sops v3.13.3, the unmodified binary that its project publishes, is under the Mozilla Public License 2.0 (LICENSE).' \
+      'Its exact source is the tag v3.13.3 of https://github.com/getsops/sops,' \
+      'also as the archive https://github.com/getsops/sops/archive/refs/tags/v3.13.3.tar.gz.' \
+      > /out/doc/sops/SOURCE
+
 # The Python with which Identity's scenarios apply the realm's play, by the same index digest as
 # services/identity/test/scenario/ansible/Dockerfile: Debian trixie, with the OpenSSL that the
 # evaluation profile's certificate authority uses.
@@ -50,6 +75,18 @@ RUN openssl version && \
     collection=/usr/share/ansible/collections/ansible_collections/middleware_automation/keycloak && \
     mkdir "$collection/LICENSES" /opt/contelys/no-authorities && \
     cp /usr/local/lib/python3.13/site-packages/ansible_core-*.dist-info/licenses/COPYING "$collection/LICENSES/GPL-3.0-or-later.txt"
+# The deployment of the VM profile: the SSH client of Debian's release, at its exact version, through
+# which Ansible reaches the hosts, and the collections that its roles call, at the versions of
+# deploy/ansible/requirements.yml. community.docker runs the containers and community.sops decrypts the
+# operator's secrets. Their modules are under the GPL-3.0 and ship unmodified, with their licences, as
+# ansible-core does (ADR 0059).
+COPY deploy/ansible/requirements.yml /opt/contelys/deploy/ansible/requirements.yml
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends openssh-client=1:10.0p1-7+deb13u4 && \
+    rm -rf /var/lib/apt/lists/* && \
+    ansible-galaxy collection install --no-deps -p /usr/share/ansible/collections -r /opt/contelys/deploy/ansible/requirements.yml
+COPY --from=secrets /out/bin/ /usr/local/bin/
+COPY --from=secrets /out/doc/ /usr/share/doc/
 # The commit of the parent repository that the image was built from, which is the configuration
 # revision; the image's own reference, which the Compose profile runs; and the registry of the
 # deployables' images, under the owner's personal account (D2).
@@ -67,6 +104,10 @@ COPY contracts/openapi /opt/contelys/contracts
 # Keycloak server mounts (Identity ADR 0001).
 COPY contracts/access /opt/contelys/access
 COPY services/identity/realm /opt/contelys/realm
-COPY deploy/compose/compose.yaml deploy/compose/instances.yaml deploy/compose/installation.yaml /opt/contelys/compose/
+# Identity's alert rules, which its role installs where the platform's Prometheus loads them.
+COPY services/identity/alerts/identity.rules.yaml /opt/contelys/alerts/identity.rules.yaml
+COPY deploy/ansible /opt/contelys/deploy/ansible
+COPY deploy/compose/compose.yaml deploy/compose/instances.yaml deploy/compose/installation.yaml deploy/compose/smtp.yaml \
+     deploy/compose/postgres-roles.sh /opt/contelys/compose/
 COPY deploy/tooling/tooling.sh /usr/local/bin/tooling
 ENTRYPOINT ["/usr/local/bin/tooling"]
