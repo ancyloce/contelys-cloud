@@ -1,0 +1,19 @@
+#!/bin/sh
+# The parent repository's pre-commit hook, which "git config core.hooksPath tools/git-hooks" installs
+# (docs/LAYOUT.md, "Working with the repository"). A commit that changes a submodule pointer,
+# version-manifest.yaml, .gitmodules, the structure check or the standard that it reads runs the
+# check first, on the index that it commits, so that a pointer moved past its version tag
+# (statement 7) or a pointer without its pipeline (statement 12) stops here and not in CI after the
+# push. Any other commit passes without the check. "git commit --no-verify" skips the hook.
+
+root=$(git rev-parse --show-toplevel) || exit 1
+
+# In a raw diff line the old and the new mode come first: 160000 is a submodule pointer.
+pointers=$(git diff --cached --raw --no-renames | grep -E '^:(160000 [0-7]{6}|[0-7]{6} 160000) ')
+files=$(git diff --cached --name-only --no-renames -- version-manifest.yaml .gitmodules tools/structure-check.mjs docs/LAYOUT.md)
+[ -z "$pointers" ] && [ -z "$files" ] && exit 0
+
+if ! node "$root/tools/structure-check.mjs"; then
+  echo 'pre-commit: the structure check refused this commit: fix what it lists above before committing.' >&2
+  exit 1
+fi

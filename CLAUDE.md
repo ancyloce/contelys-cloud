@@ -16,7 +16,7 @@ Treat a request to clean up, standardize or remove outdated material, in `docs/`
 
 Other Claude Code sessions may be editing this repository and its sub-repositories at the same time. Git shows none of their changes to documents, because documents are untracked, so check more than Git before you start a ticket:
 
-1. Run `git status` and `git log -5` in each repository that the ticket touches, with `git -C <project directory>` for a sub-repository, and list the files changed in the last hour with `find <directory> -mmin -60`.
+1. Run `node tools/repo-status.mjs` for the checkout, pointer, tags, pull requests and pipeline of every sub-repository. Run `git log -5` in each repository that the ticket touches, with `git -C <project directory>` for a sub-repository, and list the files changed in the last hour with `find <directory> -mmin -60`.
 2. Run `ListAgents`. If a busy session works on the same deployable, ask it with `SendMessage` which tickets and files it holds.
 3. Read the ticket's `**Claimed by:**` line. A ticket that has one belongs to the session it names. Leave it, and a ticket whose files another session changed in the last hour, to that session: take another ticket, or agree a split with it through `SendMessage`.
 4. Before you write code, add `**Claimed by:** <first eight characters of $CLAUDE_CODE_SESSION_ID>, <date>` below the ticket's `**Status:**` line, which keeps its five triage values. Remove the line when the ticket is resolved.
@@ -30,6 +30,8 @@ Write a ticket's code in a worktree of its sub-repository, so that the uncommitt
 ~~~sh
 git submodule update --init                   # check out the submodules that are missing
 npm ci                                        # install Nx, the only root dependency
+git config core.hooksPath tools/git-hooks     # once per clone: the structure check before a commit that it judges
+node tools/repo-status.mjs                    # the checkout, pointer, tags, pull requests and pipeline of every sub-repository
 node tools/structure-check.mjs                # the structure check
 node --test tools/structure-check.test.mjs    # the tests of the structure check
 node --test --test-name-pattern='<pattern>' tools/structure-check.test.mjs   # only the tests whose name matches
@@ -37,6 +39,7 @@ node tools/doc-check.mjs <file>...            # the checks of Markdown documents
 node --test tools/doc-check.test.mjs          # the tests of the document check
 node tools/docs-stage.mjs stage|import|status|check|diff|apply <stage> ...   # edit files outside the checkout, copy them back checked
 node --test tools/docs-stage.test.mjs         # the tests of the staging tool
+node --test tools/repo-status.test.mjs tools/git-hooks/pre-commit.test.mjs   # the tests of the status script and the pre-commit hook
 node --test .claude/hooks/git-writes.test.mjs # the tests of the hook that refuses Git writes
 node --test .claude/hooks/deny-env-read.test.mjs   # the tests of the hook that refuses reading secrets
 node --test .claude/hooks/go-check.test.mjs   # the tests of the hook that checks Go files
@@ -45,17 +48,17 @@ npx nx run-many -t lint test build            # those targets of every project
 npx nx affected -t lint test build contract-test scenario-test breaking   # the targets that a change affects
 ~~~
 
-CI (`.github/workflows/ci.yml`) runs the structure check, the tests of the three scripts under `tools/` and `nx affected`.
+CI (`.github/workflows/ci.yml`) runs the structure check, the tests of the scripts under `tools/` and `nx affected`.
 
 After each Edit or Write of a Markdown file in this repository, the `PostToolUse` hook in `.claude/settings.json` runs `tools/doc-check.mjs` on it and shows its findings to the agent. The script reports a code fence that is never closed, a second title or a skipped heading level, a table row with the wrong number of cells or an escaped pipe, a semicolon in a Mermaid sequence message, a relative link to a missing file, and a cited decision record that does not exist. It leaves links and citations under `docs/archive/` unchecked. The hook skips files outside the repository and in its worktrees, so to check a staged copy, run `node tools/doc-check.mjs --as <its path in the repository> <staged file>`.
 
-After each Edit or Write of a Go file, wherever it lies, the same hook runs `.claude/hooks/go-check.sh` on it. The script reports a file that `gofmt` cannot parse or would change, and the findings of `go vet` for the file's package, run with `GOWORK=off` in the file's own module. Partway through a change that spans several files, `go vet` also reports the build errors of the unfinished package: act on them once the change is complete.
+After each Edit or Write of a Go file, wherever it lies, the same hook runs `.claude/hooks/go-check.sh` on it. The script reports a file that `gofmt` cannot parse or would change, and the findings of `go vet` for the file's package, run with `GOWORK=off` in the file's own module and under the build tags that the file's `//go:build` line names. In a module with a comment check under `test/comments/`, it also reports the edited file's comment lines that are wider than that check allows. Partway through a change that spans several files, `go vet` also reports the build errors of the unfinished package: act on them once the change is complete.
 
 When a target's output is evidence, run it with `--outputStyle=static`, as in `npx nx run-many -t lint test build --outputStyle=static`, and add `--skip-nx-cache` so that the tools run again. Nx 24 detects an AI agent and then defaults to `summary`, which prints only run counts, and a cached result replays old output.
 
 The target names are fixed: `lint`, `test`, `build`, `contract-test`, `scenario-test`, `image` and `breaking`. The table under "Nx" in the standard says what each does and which projects have it. A target runs its project's whole command. To run a single test, call the project's own tool in the project directory, for a Go project `GOWORK=off go test ./<package> -run <TestName>`.
 
-The structure check enforces the 11 statements under "Structure check" in the standard. Two findings wait for the owner of the repository and do not fail it: a missing `CODEOWNERS` (statement 8) and a deployable that is neither mounted nor committed (statement 10). It lists them as waiting, and every failure it reports is a defect. Phase 1 commits no placeholder project and no empty directory such as `deploy/ansible/`: they stay in the working copy, and the check leaves a project that is neither committed nor mounted to statement 10.
+The structure check enforces the 12 statements under "Structure check" in the standard. Two findings wait for the owner of the repository and do not fail it: a missing `CODEOWNERS` (statement 8) and a deployable that is neither mounted nor committed (statement 10). It lists them as waiting, and every failure it reports is a defect. Phase 1 commits no placeholder project and no empty directory such as `deploy/ansible/`: they stay in the working copy, and the check leaves a project that is neither committed nor mounted to statement 10.
 
 ### Shell conventions
 
@@ -101,11 +104,11 @@ One `GLOSSARY.md` at the root, for every team. System-wide decision records are 
 
 ### Review findings and links
 
-Before you fix the findings of a code review, write them under the "Comments" heading of the ticket's file. Give each finding its axis, Standards or Spec, its date and the reviewing session, so that the findings survive the session. Ticket numbers repeat across deployables, so the ticket's own file is the one unambiguous place for them. Start fixing once every review agent has reported, unless the user says otherwise, and work from the recorded list, which outlives a compacted conversation. Never write the target of a link to a decision record or a document from memory. Confirm each path with `ls` first, and cite a sub-repository's record with its glossary name, as in "Edge ADR 0003". After you edit documents, reread each file you touched for stale names, contradicting facts and ticket statuses that disagree between files: `tools/doc-check.mjs` checks structure and links, not meaning.
+Before you fix the findings of a code review, write them under the "Comments" heading of the ticket's file. Give each finding its axis, Standards or Spec, its date and the reviewing session, so that the findings survive the session. Ticket numbers repeat across deployables, so the ticket's own file is the one unambiguous place for them. Start fixing once every review agent has reported, unless the user says otherwise, and work from the recorded list, which outlives a compacted conversation. Never write the target of a link to a decision record or a document from memory. Confirm each path with `ls` first, and cite a sub-repository's record with its glossary name, as in "Edge ADR 0003". After you edit documents, reread each file you touched for stale names, contradicting facts and ticket statuses that disagree between files: `tools/doc-check.mjs` checks structure and links, not meaning. A document records decisions and evidence, such as a commit or a run id. It leaves the current state of a checkout, a pointer, a pull request or a pipeline to `node tools/repo-status.mjs`, so that no document goes stale when the owner commits.
 
 ## Repository rules
 
-The repository layout standard, `docs/LAYOUT.md`, takes precedence over the Nx guidelines below. Every target is an explicit command in `project.json`. No Nx plugin or generator is added to scaffold or run a project, and the root `package.json` pins only Nx. Each deployable, the shared contracts and the shared service library have their own sub-repository, mounted in this parent repository as a Git submodule (`docs/adr/0045-parent-repository-with-submodules.md`, `docs/adr/0069-the-shared-service-library-has-its-own-repository.md`). The owner of the repository adds submodules and only CI moves their pointers.
+The repository layout standard, `docs/LAYOUT.md`, takes precedence over the skills of the Nx plugin. This file carries no Nx block on purpose. Leave unanswered the hint that Nx prints after a task, to run `nx configure-ai-agents`: that command would append the block again. Every target is an explicit command in `project.json`. No Nx plugin or generator is added to scaffold or run a project, and the root `package.json` pins only Nx. Each deployable, the shared contracts and the shared service library have their own sub-repository, mounted in this parent repository as a Git submodule (`docs/adr/0045-parent-repository-with-submodules.md`, `docs/adr/0069-the-shared-service-library-has-its-own-repository.md`). The owner of the repository adds submodules and only CI moves their pointers.
 
 Only the owner of the repository writes history, here and in every sub-repository: staging (`add`, `rm`, `mv`), commits, stashes, resets, merges, rebases, cherry-picks, reverts, tags, forced branch moves and pushes, and the same operations through GitHub: merging a pull request, creating a release, syncing a fork, and API writes to Git data or file contents. An agent may do the rest, such as reading, `fetch`, `pull` and `clone`, branches, checkouts and worktrees, and the GitHub CLI for pull requests and issues. It leaves its changes unstaged, lists the changed files and proposes the commit message, even when asked to commit. The hook `.claude/hooks/git-writes.mjs`, registered in `.claude/settings.json`, refuses the owner's operations. It matches the text of a command, so it stops accidental writes, not deliberate ones: never route one of them through an alias, a script or another tool.
 
@@ -120,29 +123,3 @@ find . \( -name node_modules -o -name .nx -o -name .git -o -path ./.claude/workt
 A worktree holds only committed files, so it has no documents: work that reads or changes them runs in the main checkout. A background session, which may not edit the main checkout, edits them in a stage of `tools/docs-stage.mjs` and copies them back with its `apply`, which refuses to overwrite a file that changed meanwhile and backs up what it copied. Its usage is at the top of the script.
 
 A directory that `.gitmodules` lists is a repository of its own: run Git for it with `git -C <project directory>`. A change inside it belongs to that sub-repository, where the owner commits and pushes it on its branches, and the modified pointer that the parent repository then shows stays uncommitted. A deployable directory that `.gitmodules` does not list is a placeholder that holds only a `project.json`. Its source has no place until the owner of the repository mounts its sub-repository.
-
-
-<!-- nx configuration start-->
-<!-- Leave the start & end comments to automatically receive updates. -->
-
-## General Guidelines for working with Nx
-
-- For navigating/exploring the workspace, invoke the `nx-workspace` skill first - it has patterns for querying projects, targets, and dependencies
-- When running tasks (for example build, lint, test, e2e, etc.), always prefer running the task through `nx` (i.e. `nx run`, `nx run-many`, `nx affected`) instead of using the underlying tooling directly
-- Prefix nx commands with the workspace's package manager (e.g., `pnpm nx build`, `npm exec nx test`) - avoids using globally installed CLI
-- You have access to the Nx MCP server and its tools, use them to help the user
-- For Nx plugin best practices, check `node_modules/@nx/<plugin>/PLUGIN.md`. Not all plugins have this file - proceed without it if unavailable.
-- NEVER guess CLI flags - always check nx_docs or `--help` first when unsure
-
-## Scaffolding & Generators
-
-- For scaffolding tasks (creating apps, libs, project structure, setup), ALWAYS invoke the `nx-generate` skill FIRST before exploring or calling MCP tools
-
-## When to use nx_docs
-
-- USE for: advanced config options, unfamiliar flags, migration guides, plugin configuration, edge cases
-- DON'T USE for: basic generator syntax (`nx g @nx/react:app`), standard commands, things you already know
-- The `nx-generate` skill handles generator discovery internally - don't call nx_docs just to look up generator syntax
-
-
-<!-- nx configuration end-->

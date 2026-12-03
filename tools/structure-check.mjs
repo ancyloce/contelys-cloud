@@ -10,6 +10,7 @@ const MANIFEST = 'version-manifest.yaml';
 const GITMODULES = '.gitmodules';
 const GITATTRIBUTES = '.gitattributes';
 const LINE_ENDING_RULE = '* text=auto eol=lf';
+const PIPELINE = '.github/workflows/pipeline.yml';
 const CONTRACTS = 'contracts';
 const LIBRARY = 'libs-service';
 const LIBRARY_DIR = 'libs/service';
@@ -26,7 +27,7 @@ const isSubRepository = (project) => isDeployable(project) || [CONTRACTS, LIBRAR
 const subRepository = (name) => `contelys-cloud-${name}`;
 
 // The "Projects" table of the standard is the list of projects. Nothing is repeated here.
-function readProjects(root) {
+export function readProjects(root) {
   const lines = readFileSync(path.join(root, STANDARD), 'utf8').split(/\r?\n/);
   const start = lines.indexOf('## Projects');
   if (start === -1) throw new Error(`${STANDARD} has no "## Projects" section`);
@@ -109,7 +110,7 @@ function checkInfrastructure(name, pin) {
 // Reads the manifest in the form the standard gives it: the version of the contracts, one line per
 // deployable under `deployables:`, and one line per infrastructure product under `infrastructure:`.
 // Without a line for the contracts, `contracts` is undefined.
-function readManifest(root) {
+export function readManifest(root) {
   const entries = new Map();
   const infrastructure = new Map();
   const unreadable = [];
@@ -143,7 +144,7 @@ function readManifest(root) {
 }
 
 // Returns the path and address of every submodule in .gitmodules, or null without the file.
-function readGitmodules(root) {
+export function readGitmodules(root) {
   const file = path.join(root, GITMODULES);
   if (!existsSync(file)) return null;
   const entries = [];
@@ -221,9 +222,10 @@ function readCodeowners(root) {
 // is neither mounted nor committed, which step 6 mounts. Pending findings do not fail the check.
 // The second argument comes from Git, and the tests pass their own: the tracked files that
 // statement 6 forbids, the submodule pointers by project directory, the project directories that
-// hold committed files of the parent repository, and a function that gives the commit a version
-// tag names in the sub-repository mounted at a directory, or null.
-export function checkStructure(root, { trackedFiles, pointers, tagCommit, committed = [] }) {
+// hold committed files of the parent repository, a function that gives the commit a version tag
+// names in the sub-repository mounted at a directory, or null, and a function that tells whether a
+// commit of that sub-repository holds a file, or null when the sub-repository lacks the commit.
+export function checkStructure(root, { trackedFiles, pointers, tagCommit, hasFileAt, committed = [] }) {
   const failures = [];
   const pending = [];
   const fail = (statement, message) => failures.push(`${statement}. ${message}`);
@@ -359,9 +361,18 @@ export function checkStructure(root, { trackedFiles, pointers, tagCommit, commit
     }
     const tagged = tagCommit(project.dir, version);
     if (!tagged) {
-      fail(7, `${project.name} has the version ${version} but its sub-repository has no tag ${version}`);
+      fail(
+        7,
+        `${project.name} has the version ${version} but its sub-repository has no tag ${version}: fetch its tags ` +
+          `with "git -C ${project.dir} fetch --tags", or write a version that is tagged`,
+      );
     } else if (tagged !== pointer) {
-      fail(7, `${project.name} has the version ${version}, whose tag names ${tagged}, but its submodule pointer is ${pointer}`);
+      fail(
+        7,
+        `${project.name} has the version ${version}, whose tag names ${tagged}, but its submodule pointer is ` +
+          `${pointer}: point it at the tag with "git -C ${project.dir} switch --detach ${version}" and stage ` +
+          `${project.dir}, or release a new version and write it into ${MANIFEST}`,
+      );
     }
   }
 
@@ -433,6 +444,29 @@ export function checkStructure(root, { trackedFiles, pointers, tagCommit, commit
     if (!hasRule) fail(11, `${file} does not contain the line "${LINE_ENDING_RULE}"`);
   }
 
+  // 12. Every directory that .gitmodules lists has its own pipeline (rule 4 under "Independence"),
+  // in the commit that its pointer names, because CI checks that commit out: a pipeline that is
+  // only in the checkout passes here and fails in CI. A directory without a pointer is judged by
+  // its checkout, and a submodule that is not checked out is left to statement 2.
+  for (const { path: dir } of submodules ?? []) {
+    if (!dir || !isDirectory(dir) || readdirSync(at(dir)).length === 0) continue;
+    const pointer = pointers[dir];
+    if (!pointer) {
+      if (!isFile(`${dir}/${PIPELINE}`)) fail(12, `${dir}/${PIPELINE} does not exist`);
+      continue;
+    }
+    const present = hasFileAt(dir, pointer, PIPELINE);
+    if (present === null) {
+      fail(12, `the submodule pointer of ${dir} names ${pointer}, which its sub-repository does not have: fetch it with "git -C ${dir} fetch"`);
+    } else if (!present) {
+      fail(
+        12,
+        `${dir}/${PIPELINE} is not in ${pointer}, the commit that the submodule pointer of ${dir} names: ` +
+          `commit the pipeline in ${dir}, then point the submodule at that commit and stage ${dir}`,
+      );
+    }
+  }
+
   return { failures, pending };
 }
 
@@ -453,6 +487,23 @@ function tagCommitIn(root, dir, tag) {
   }
 }
 
+// Whether a commit of the repository mounted at a directory holds a file, or null when the
+// repository lacks the commit or the directory is not a repository of its own.
+function hasFileIn(root, dir, commit, file) {
+  const cwd = path.join(root, dir);
+  if (!existsSync(path.join(cwd, '.git'))) return null;
+  const exists = (object) => {
+    try {
+      execFileSync('git', ['cat-file', '-e', object], { cwd, stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!exists(`${commit}^{commit}`)) return null;
+  return exists(`${commit}:${file}`);
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const staged = git(root, 'ls-files', '--stage', '--', ...DEPLOYABLE_PARENTS, CONTRACTS, LIBRARY_DIR);
@@ -464,6 +515,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     trackedFiles: git(root, 'ls-files', '--', ...NEVER_TRACKED.map((name) => `:(glob)**/${name}`)),
     pointers: Object.fromEntries(gitlinks.map(([, commit, dir]) => [dir, commit])),
     tagCommit: (dir, tag) => tagCommitIn(root, dir, tag),
+    hasFileAt: (dir, commit, file) => hasFileIn(root, dir, commit, file),
     committed,
   });
   if (pending.length > 0) console.log(`waiting for the owner of the repository:\n${pending.join('\n')}`);

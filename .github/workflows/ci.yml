@@ -38,9 +38,9 @@ jobs:
       - name: Tests of the structure check
         if: ${{ !cancelled() }}
         run: node --test tools/structure-check.test.mjs
-      - name: Tests of the document check and the staging tool
+      - name: Tests of the other scripts under tools/
         if: ${{ !cancelled() }}
-        run: node --test tools/doc-check.test.mjs tools/docs-stage.test.mjs
+        run: node --test tools/doc-check.test.mjs tools/docs-stage.test.mjs tools/repo-status.test.mjs tools/git-hooks/pre-commit.test.mjs
       # The image ubuntu-24.04 pins Docker 28.0.4, which can give one host port both to a mapping on
       # 127.0.0.1 and to one on 0.0.0.0 (moby/moby#50054), so Edge's scenarios could not start their
       # containers: "address already in use" (run 45649147899). Edge's own pipeline runs the same

@@ -1,6 +1,6 @@
 // Tests for the structure check. Run: node --test tools/structure-check.test.mjs
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -37,6 +37,8 @@ const manifestWith = (changes, contracts) =>
   manifest(Object.values({ ...MANIFEST_LINES, ...changes }).filter(Boolean), contracts);
 const GO_MOD = 'module github.com/example/contelys-cloud-projects\n\ngo 1.27\n';
 const ATTRIBUTES = '* text=auto eol=lf\n';
+const PIPELINE_FILE = '.github/workflows/pipeline.yml';
+const PIPELINE = 'name: pipeline\n';
 const submodule = (dir, name) => `[submodule "${dir}"]\n\tpath = ${dir}\n\turl = ../contelys-cloud-${name}.git\n`;
 const GITMODULES = {
   authoring: submodule('apps/authoring', 'authoring'),
@@ -68,6 +70,13 @@ const BASE = {
   'apps/authoring/.gitattributes': ATTRIBUTES,
   'libs/service/.gitattributes': ATTRIBUTES,
   'contracts/.gitattributes': ATTRIBUTES,
+  [`services/collaboration/${PIPELINE_FILE}`]: PIPELINE,
+  [`services/projects/${PIPELINE_FILE}`]: PIPELINE,
+  [`platform/edge/${PIPELINE_FILE}`]: PIPELINE,
+  [`platform/workers/${PIPELINE_FILE}`]: PIPELINE,
+  [`apps/authoring/${PIPELINE_FILE}`]: PIPELINE,
+  [`libs/service/${PIPELINE_FILE}`]: PIPELINE,
+  [`contracts/${PIPELINE_FILE}`]: PIPELINE,
   CODEOWNERS: [
     '# shared paths of the parent repository',
     '/deploy/ @example/platform',
@@ -90,11 +99,20 @@ function run(t, changes = {}, git = {}) {
     mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
     writeFileSync(path.join(root, relative), content);
   }
-  return checkStructure(root, { trackedFiles: [], pointers: {}, tagCommit: () => null, ...git });
+  // By default the commit that a pointer names holds what the directory holds.
+  const hasFileAt = (dir, commit, file) => existsSync(path.join(root, dir, file));
+  return checkStructure(root, { trackedFiles: [], pointers: {}, tagCommit: () => null, hasFileAt, ...git });
 }
 
 // The failures alone.
 const check = (t, changes, git) => run(t, changes, git).failures;
+
+// The changes that leave out every file that BASE holds in a sub-repository's directory.
+const withoutFilesOf = (dir) => ({
+  [`${dir}/project.json`]: null,
+  [`${dir}/.gitattributes`]: null,
+  [`${dir}/${PIPELINE_FILE}`]: null,
+});
 
 test('a tree that follows the standard passes', (t) => {
   assert.deepEqual(check(t), []);
@@ -107,16 +125,14 @@ test('1: a directory that the table does not list fails', (t) => {
 });
 
 test('1: a deployable that .gitmodules lists but that has no directory fails', (t) => {
-  const failures = check(t, { 'platform/edge/project.json': null, 'platform/edge/.gitattributes': null });
+  const failures = check(t, withoutFilesOf('platform/edge'));
   assert.ok(failures.includes('1. platform/edge/ is in the "Projects" table of docs/LAYOUT.md but does not exist'));
 });
 
 test('1, 2: a project that is neither committed nor mounted waits in statement 10', (t) => {
   const result = run(t, {
-    'platform/workers/project.json': null,
-    'platform/workers/.gitattributes': null,
-    'libs/service/project.json': null,
-    'libs/service/.gitattributes': null,
+    ...withoutFilesOf('platform/workers'),
+    ...withoutFilesOf('libs/service'),
     '.gitmodules': gitmodulesWith({ workers: null, library: null }),
   });
   assert.deepEqual(result, {
@@ -182,7 +198,7 @@ test('2: a project directory without project.json fails', (t) => {
 });
 
 test('2: a submodule that is not checked out is named as such', (t) => {
-  const changes = { 'platform/edge/project.json': null, 'platform/edge/.gitattributes': null, 'platform/edge/': '' };
+  const changes = { ...withoutFilesOf('platform/edge'), 'platform/edge/': '' };
   assert.deepEqual(check(t, changes), [
     '2. platform/edge/ is a submodule that is not checked out: run "git submodule update --init"',
   ]);
@@ -259,10 +275,13 @@ test('7: a version needs a submodule pointer at the commit its tag names', (t) =
   const tagCommit = (dir, tag) => (dir === 'platform/edge' && tag === 'v1.0.0' ? 'aaa111' : null);
   assert.deepEqual(check(t, changes), ['7. edge has the version v1.0.0 but platform/edge is not a submodule']);
   assert.deepEqual(check(t, changes, { pointers: { 'platform/edge': 'aaa111' } }), [
-    '7. edge has the version v1.0.0 but its sub-repository has no tag v1.0.0',
+    '7. edge has the version v1.0.0 but its sub-repository has no tag v1.0.0: fetch its tags with ' +
+      '"git -C platform/edge fetch --tags", or write a version that is tagged',
   ]);
   assert.deepEqual(check(t, changes, { pointers: { 'platform/edge': 'bbb222' }, tagCommit }), [
-    '7. edge has the version v1.0.0, whose tag names aaa111, but its submodule pointer is bbb222',
+    '7. edge has the version v1.0.0, whose tag names aaa111, but its submodule pointer is bbb222: point it ' +
+      'at the tag with "git -C platform/edge switch --detach v1.0.0" and stage platform/edge, or release ' +
+      'a new version and write it into version-manifest.yaml',
   ]);
   assert.deepEqual(check(t, changes, { pointers: { 'platform/edge': 'aaa111' }, tagCommit }), []);
 });
@@ -272,7 +291,9 @@ test('7: the version of the contracts needs its pointer at the commit its tag na
   const tagCommit = (dir, tag) => (dir === 'contracts' && tag === 'v1.3.0' ? 'ccc333' : null);
   assert.deepEqual(check(t, changes), ['7. contracts has the version v1.3.0 but contracts is not a submodule']);
   assert.deepEqual(check(t, changes, { pointers: { contracts: 'ddd444' }, tagCommit }), [
-    '7. contracts has the version v1.3.0, whose tag names ccc333, but its submodule pointer is ddd444',
+    '7. contracts has the version v1.3.0, whose tag names ccc333, but its submodule pointer is ddd444: point it ' +
+      'at the tag with "git -C contracts switch --detach v1.3.0" and stage contracts, or release ' +
+      'a new version and write it into version-manifest.yaml',
   ]);
   assert.deepEqual(check(t, changes, { pointers: { contracts: 'ccc333' }, tagCommit }), []);
 });
@@ -363,6 +384,40 @@ test('11: a sub-repository without the line-ending rule in its .gitattributes fa
 
 test('11: a directory that .gitmodules does not list needs no .gitattributes', (t) => {
   const changes = { '.gitmodules': gitmodulesWith({ edge: null }), 'platform/edge/.gitattributes': null };
+  assert.deepEqual(run(t, changes), { failures: [], pending: ['10. .gitmodules has no entry for platform/edge'] });
+});
+
+test('12: a sub-repository without its pipeline fails', (t) => {
+  const changes = { [`contracts/${PIPELINE_FILE}`]: null, [`platform/edge/${PIPELINE_FILE}`]: null };
+  assert.deepEqual(check(t, changes), [
+    '12. contracts/.github/workflows/pipeline.yml does not exist',
+    '12. platform/edge/.github/workflows/pipeline.yml does not exist',
+  ]);
+});
+
+test('12: the commit that a pointer names is judged, not the checkout', (t) => {
+  const pointers = { contracts: 'ccc333', 'platform/edge': 'eee555' };
+  const hasFileAt = (dir, commit, file) => {
+    assert.equal(file, PIPELINE_FILE);
+    if (dir === 'platform/edge') return null;
+    return commit === 'ccc333' ? false : true;
+  };
+  assert.deepEqual(check(t, {}, { pointers, hasFileAt }), [
+    '12. contracts/.github/workflows/pipeline.yml is not in ccc333, the commit that the submodule pointer of contracts ' +
+      'names: commit the pipeline in contracts, then point the submodule at that commit and stage contracts',
+    '12. the submodule pointer of platform/edge names eee555, which its sub-repository does not have: fetch it ' +
+      'with "git -C platform/edge fetch"',
+  ]);
+  const removed = { [`contracts/${PIPELINE_FILE}`]: null };
+  assert.deepEqual(check(t, removed, { pointers: { contracts: 'ccc333' }, hasFileAt: () => true }), []);
+});
+
+test('12: a directory that .gitmodules does not list needs no pipeline', (t) => {
+  const changes = {
+    '.gitmodules': gitmodulesWith({ edge: null }),
+    'platform/edge/.gitattributes': null,
+    [`platform/edge/${PIPELINE_FILE}`]: null,
+  };
   assert.deepEqual(run(t, changes), { failures: [], pending: ['10. .gitmodules has no entry for platform/edge'] });
 });
 

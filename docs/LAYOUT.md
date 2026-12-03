@@ -154,7 +154,7 @@ contelys-cloud-<slug>/                   mounted at services/<slug>/, platform/<
 | `docs/archive/` and `<project directory>/docs/archive/` | Superseded documents, kept unchanged. The current design is the `DESIGN.md` beside them. |
 | `docs/agents/` | How AI coding agents use the issue tracker, the triage labels and the documents. |
 | `<project directory>/cmd/`, `internal/`, `src/`, `test/` and `tests/` | The source and the tests of a domain service, arranged as "Structure of a domain service" gives them for its language. |
-| `tools/` | Repository-level scripts. The structure check is `tools/structure-check.mjs`, and `tools/structure-check.test.mjs` tests it. |
+| `tools/` | Repository-level scripts. The structure check is `tools/structure-check.mjs`, and `tools/structure-check.test.mjs` tests it. `tools/git-hooks/pre-commit` runs the structure check before a commit that changes a submodule pointer, `version-manifest.yaml`, `.gitmodules`, the check or this standard, and `tools/repo-status.mjs` prints the state of every sub-repository. |
 | `.github/workflows/ci.yml` | The CI workflow. It runs the structure check, its tests and `nx affected`. |
 | `.scratch/` | The issue tracker: one directory per feature, with its spec and its issues. It is committed. |
 | `CLAUDE.md` | Instructions for AI coding agents. |
@@ -596,7 +596,10 @@ Clone the parent repository with its submodules and install the build tooling at
 git clone --recurse-submodules <address of contelys-cloud>
 cd contelys-cloud
 npm ci
+git config core.hooksPath tools/git-hooks
 ~~~
+
+The last command makes Git run `tools/git-hooks/pre-commit`, so that a commit that moves a submodule pointer by hand, or changes `version-manifest.yaml`, `.gitmodules`, the check or this standard, passes the structure check before it reaches CI.
 
 In an existing clone, `git submodule update --init` checks out the submodules that are missing. Then run tasks through Nx:
 
@@ -685,6 +688,7 @@ CI fails when any of these statements is false. The check is the Node script `to
 9. Every directory under `platform/workers/sandboxes/` contains a `Dockerfile`, and the `sandboxes` entry of Workers in `version-manifest.yaml` lists exactly those directories.
 10. `.gitmodules` lists exactly the deployables, `contracts` and `libs/service`, each with its project directory as the path and `../contelys-cloud-<project name>.git` as the address, and no sub-repository contains a `.gitmodules` file.
 11. Every directory that `.gitmodules` lists contains a `.gitattributes` file with the line `* text=auto eol=lf`.
+12. Every directory that `.gitmodules` lists contains its pipeline, `.github/workflows/pipeline.yml`, in the commit that its submodule pointer names (rule 4 under "Independence").
 
 The structure check does not look inside the source of a deployable. The `lint` target of each domain service checks its layers (rule 6 under "Layers"), and the `lint` target of each deployable that has tests checks the test seams that its layout record names and the width of its comments, each with a copy of its own (rule 2 under "Nx" and "Shared code").
 
