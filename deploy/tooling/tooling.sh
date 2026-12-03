@@ -48,7 +48,9 @@
 #                             which lives 2 years. ca.crt holds the root's certificate, which every
 #                             workload trusts, issuing.crt the issuing authority's, and ca.sops.yaml its
 #                             key, encrypted. The root's key goes encrypted to root.sops.yaml on the
-#                             offline medium that the operator mounts at /offline, and nowhere else
+#                             offline medium that the operator mounts at /offline, and nowhere else,
+#                             for the recipient that .sops.yaml names for root.sops.yaml alone, whose
+#                             age key stays on that medium. It refuses a recipient of the other secrets
 #   tooling secrets <slug>    creates the secrets of identity or keycloak once, encrypted in
 #                             group_vars/<slug>/secrets.sops.yaml: Identity's two signing keys and the
 #                             secrets of its two clients at Keycloak, or the password of Keycloak's first
@@ -523,14 +525,25 @@ installation_ca() {
     -CA "$dir/ca.crt" -CAkey "$dir/root.key" -keyout "$dir/issuing.key" -out "$dir/issuing.crt" \
     -days "$ISSUING_DAYS" -subj "/CN=Contelys installation issuing authority" \
     -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign"
-  indented root_key cat "$dir/root.key" | encrypt root.sops.yaml "$OFFLINE/root.sops.yaml"
-  indented ca_key cat "$dir/issuing.key" | encrypt ca.sops.yaml
+  indented root_key cat "$dir/root.key" | encrypt root.sops.yaml "$dir/root.sops.yaml"
+  indented ca_key cat "$dir/issuing.key" | encrypt ca.sops.yaml "$dir/ca.sops.yaml"
+  # The root's key opens with an age key of its own, which stays on the offline medium, and never with
+  # the installation's, which opens every other secret (ADR 0039).
+  # SOPS writes each age recipient as "recipient: age1…", with or without the dash of its list item.
+  sed -n 's/^[ -]*recipient: *//p' "$dir/ca.sops.yaml" > "$dir/installation-recipients"
+  [ -s "$dir/installation-recipients" ] || fail "ca: found no age recipient in the encrypted issuing key"
+  if sed -n 's/^[ -]*recipient: *//p' "$dir/root.sops.yaml" | grep -qFx -f "$dir/installation-recipients"; then
+    fail "ca: .sops.yaml encrypts root.sops.yaml for a recipient of the installation's secrets; give root.sops.yaml a rule of its own, for an age key that stays on the offline medium"
+  fi
+  replace "$OFFLINE/root.sops.yaml" < "$dir/root.sops.yaml"
+  replace "$INVENTORY/ca.sops.yaml" < "$dir/ca.sops.yaml"
   cp "$dir/issuing.crt" "$INVENTORY/issuing.crt"
   cp "$dir/ca.crt" "$INVENTORY/ca.crt"
   chmod 644 "$INVENTORY/issuing.crt" "$INVENTORY/ca.crt"
   echo "tooling: wrote ca.crt, the root authority's certificate, issuing.crt and ca.sops.yaml, the issuing"
   echo "authority's certificate and its key encrypted for the recipients of .sops.yaml, and"
-  echo "$OFFLINE/root.sops.yaml, the root authority's key, which stays on the offline medium"
+  echo "$OFFLINE/root.sops.yaml, the root authority's key, encrypted for its own recipient, which stays on the"
+  echo "offline medium"
 }
 
 secrets() {

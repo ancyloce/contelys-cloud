@@ -18,11 +18,23 @@
   roles:
     - firewall
 
-- name: Keycloak, and the application realm
+# A changed input, a renewed certificate among them, recreates a host's Keycloak, so the hosts take
+# their turn and sign-in keeps the servers that wait.
+- name: Keycloak, one host at a time
   hosts: keycloak
   gather_facts: false
+  serial: 1
   roles:
     - keycloak
+
+- name: The application realm, applied by one Keycloak server
+  hosts: keycloak[0]
+  gather_facts: false
+  tasks:
+    - name: The realm's play
+      ansible.builtin.include_role:
+        name: keycloak
+        tasks_from: realm
 
 - name: Identity, one host at a time
   hosts: identity

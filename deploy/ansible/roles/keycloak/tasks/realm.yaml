@@ -1,7 +1,8 @@
 # One Keycloak server applies the application realm with the play of the tooling image, as the
-# single-VM profile does (ADR 0058; issue 57 of the phase 1 platform). The play runs on the server's own
-# host, because the Admin API answers on the internal network only, and trusts the installation's
-# authority alone. A second run changes nothing.
+# single-VM profile does (ADR 0058; issue 57 of the phase 1 platform): site.yaml runs these tasks on
+# the first host of the group keycloak, once every server has taken its turn. The play runs on the
+# server's own host, because the Admin API answers on the internal network only, and trusts the
+# installation's authority alone. A second run changes nothing.
 - name: The directory of the play's inputs
   ansible.builtin.file:
     path: "{{ contelys_etc }}/realm"

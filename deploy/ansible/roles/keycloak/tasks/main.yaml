@@ -140,9 +140,3 @@
   until: keycloak_state.container.State.Health.Status == 'healthy'
   retries: 100
   delay: 3
-
-- name: The application realm
-  ansible.builtin.include_tasks: realm.yaml
-  args:
-    apply:
-      run_once: true
