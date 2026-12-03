@@ -93,16 +93,36 @@ function parseFlowMapping(text) {
   return result;
 }
 
-// Reads the manifest in the form the standard gives it: the version of the contracts and one
-// line per deployable. Without a line for the contracts, `contracts` is undefined.
+// An infrastructure product is pinned by the image's digest, never by a tag alone.
+const IMAGE_DIGEST = /^sha256:[0-9a-f]{64}$/;
+
+// Refuses the line of an infrastructure product that lacks its image, its version or its digest.
+function checkInfrastructure(name, pin) {
+  for (const key of ['image', 'version']) {
+    if (typeof pin[key] !== 'string') throw new Error(`${name} has no ${key}`);
+  }
+  if (!IMAGE_DIGEST.test(pin.digest ?? '')) {
+    throw new Error(`${name} has no digest of the form sha256:<64 hexadecimal digits>`);
+  }
+}
+
+// Reads the manifest in the form the standard gives it: the version of the contracts, one line per
+// deployable under `deployables:`, and one line per infrastructure product under `infrastructure:`.
+// Without a line for the contracts, `contracts` is undefined.
 function readManifest(root) {
   const entries = new Map();
+  const infrastructure = new Map();
   const unreadable = [];
   let contracts;
+  let section = entries;
   const lines = readFileSync(path.join(root, MANIFEST), 'utf8').split(/\r?\n/);
   lines.forEach((line, index) => {
     if (line.trim() === '' || line.trim().startsWith('#')) return;
-    if (/^(productVersion: \S.*|deployables:)$/.test(line)) return;
+    if (/^productVersion: \S.*$/.test(line)) return;
+    if (line === 'deployables:' || line === 'infrastructure:') {
+      section = line === 'deployables:' ? entries : infrastructure;
+      return;
+    }
     const contractsLine = line.match(/^contracts: (\S+)$/);
     if (contractsLine) {
       contracts = contractsLine[1] === 'null' ? null : contractsLine[1];
@@ -111,8 +131,10 @@ function readManifest(root) {
     try {
       const entry = line.match(/^  ([a-z0-9-]+): (\{.*\})\s*$/);
       if (!entry) throw new Error('it is not of the form "  <slug>: {version: ..., digest: ...}"');
-      if (entries.has(entry[1])) throw new Error(`${entry[1]} is listed twice`);
-      entries.set(entry[1], parseFlowMapping(entry[2]));
+      if (section.has(entry[1])) throw new Error(`${entry[1]} is listed twice`);
+      const pin = parseFlowMapping(entry[2]);
+      section.set(entry[1], pin);
+      if (section === infrastructure) checkInfrastructure(entry[1], pin);
     } catch (error) {
       unreadable.push(`${MANIFEST}:${index + 1} cannot be read: ${error.message}`);
     }

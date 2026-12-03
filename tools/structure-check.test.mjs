@@ -148,6 +148,34 @@ test('1: a manifest line with extra fields passes', (t) => {
   assert.deepEqual(check(t, { 'version-manifest.yaml': manifestWith({ edge: line }) }), []);
 });
 
+const DIGEST = `sha256:${'0'.repeat(64)}`;
+const withInfrastructure = (...lines) => `${manifestWith({})}infrastructure:\n${lines.join('\n')}\n`;
+
+test('1: the infrastructure products of a manifest are no deployables', (t) => {
+  const pinned = withInfrastructure(
+    `  keycloak: {image: quay.io/keycloak/keycloak, version: 26.8.2, digest: ${DIGEST}}`,
+    `  postgres: {image: docker.io/library/postgres, version: 18-alpine, digest: "${DIGEST}"}`,
+  );
+  assert.deepEqual(check(t, { 'version-manifest.yaml': pinned }), []);
+});
+
+test('1: an infrastructure product without its image, version or digest fails', (t) => {
+  const failures = check(t, {
+    'version-manifest.yaml': withInfrastructure(
+      `  kafka: {version: 4.4.0, digest: ${DIGEST}}`,
+      '  keycloak: {image: quay.io/keycloak/keycloak, version: 26.8.2, digest: null}',
+      `  mailpit: {image: docker.io/axllent/mailpit, version: null, digest: ${DIGEST}}`,
+      `  mailpit: {image: docker.io/axllent/mailpit, version: v1.34.1, digest: ${DIGEST}}`,
+    ),
+  });
+  assert.deepEqual(failures, [
+    '1. version-manifest.yaml:10 cannot be read: kafka has no image',
+    '1. version-manifest.yaml:11 cannot be read: keycloak has no digest of the form sha256:<64 hexadecimal digits>',
+    '1. version-manifest.yaml:12 cannot be read: mailpit has no version',
+    '1. version-manifest.yaml:13 cannot be read: mailpit is listed twice',
+  ]);
+});
+
 test('2: a project directory without project.json fails', (t) => {
   const changes = { 'platform/edge/project.json': null, 'platform/edge/apisix.yaml': '' };
   assert.deepEqual(check(t, changes), ['2. platform/edge/project.json does not exist']);
