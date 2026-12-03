@@ -1,40 +1,55 @@
 #!/usr/sbin/nft -f
 # Written whole by Ansible from the inventory (deploy/ansible/roles/firewall): which hosts may connect to
-# each port that a container publishes on {{ inventory_hostname }}. Loading the file replaces the table in
-# one transaction.
+# each port that a container publishes on {{ inventory_hostname }}, and to which of those ports on other
+# hosts this host's containers may connect. Loading the file replaces the table in one transaction.
 table inet contelys
 delete table inet contelys
 
 {% set ports = firewall_ports | selectattr('group', 'in', group_names) | list %}
 table inet contelys {
-{% for rule in ports %}
+{% for rule in firewall_ports %}
 {%   set clients = rule.clients | select('in', groups) | map('extract', groups) | flatten | unique
                    | map('extract', hostvars, 'internal_address') | unique | sort %}
-  # Port {{ rule.port }}: the hosts of {{ rule.clients | join(', ') }}.
+{%   set servers = groups[rule.group] | default([]) | map('extract', hostvars, 'internal_address') | unique | sort %}
+  # Port {{ rule.port }} of the hosts of {{ rule.group }}, for {{ rule.clients | join(', ') }}: the hosts
+  # that may connect, and the hosts that publish it.
   set clients_{{ rule.port }} {
     type ipv4_addr
 {%   if clients %}
     elements = { {{ clients | join(', ') }} }
 {%   endif %}
   }
+  set servers_{{ rule.port }} {
+    type ipv4_addr
+{%   if servers %}
+    elements = { {{ servers | join(', ') }} }
+{%   endif %}
+  }
 
 {% endfor %}
   # Docker forwards a connection to a published port to its container after translating its address,
   # so the port that the client named is the connection's original destination. Before Docker's own
-  # chains, which run at the priority filter. Each container runs on a Docker network of its own, so a
-  # container of this host reaches another one only through its published port. It counts as this host,
-  # and may connect only where this host's groups may: its connection arrives on a Docker bridge, from an
-  # address that no set holds.
+  # chains, which run at the priority filter. Each container runs on its group's Docker network, whose
+  # bridge contelys_bridges names. A container of this host connects to a published port of this host
+  # only from the bridge of a group that may, and its connection arrives from an address that no set
+  # holds. A container's connection to another host leaves with this host's address, which the other
+  # host admits if this host belongs to a group that may, so it leaves only from the bridge of a group
+  # that may connect there.
   chain forward {
     type filter hook forward priority filter - 10; policy accept;
     ct state established,related accept
 {% for rule in ports %}
     ct status dnat meta l4proto tcp ct original proto-dst {{ rule.port }} meta nfproto ipv6 drop
-{%   if rule.clients | intersect(group_names) %}
-    ct status dnat meta l4proto tcp ct original proto-dst {{ rule.port }} iifname "docker0" accept
-    ct status dnat meta l4proto tcp ct original proto-dst {{ rule.port }} iifname "br-*" accept
-{%   endif %}
+{%   for client in rule.clients %}
+    ct status dnat meta l4proto tcp ct original proto-dst {{ rule.port }} iifname "{{ contelys_bridges[client] }}" accept
+{%   endfor %}
     ct status dnat meta l4proto tcp ct original proto-dst {{ rule.port }} ip saddr != @clients_{{ rule.port }} drop
+{% endfor %}
+{% for rule in firewall_ports %}
+{%   for client in rule.clients %}
+    ip daddr @servers_{{ rule.port }} tcp dport {{ rule.port }} iifname "{{ contelys_bridges[client] }}" accept
+{%   endfor %}
+    ip daddr @servers_{{ rule.port }} tcp dport {{ rule.port }} drop
 {% endfor %}
   }
 
@@ -48,10 +63,9 @@ table inet contelys {
     fib saddr type local accept
 {% for rule in ports %}
     meta nfproto ipv6 tcp dport {{ rule.port }} drop
-{%   if rule.clients | intersect(group_names) %}
-    iifname "docker0" tcp dport {{ rule.port }} accept
-    iifname "br-*" tcp dport {{ rule.port }} accept
-{%   endif %}
+{%   for client in rule.clients %}
+    iifname "{{ contelys_bridges[client] }}" tcp dport {{ rule.port }} accept
+{%   endfor %}
     tcp dport {{ rule.port }} ip saddr != @clients_{{ rule.port }} drop
 {% endfor %}
   }

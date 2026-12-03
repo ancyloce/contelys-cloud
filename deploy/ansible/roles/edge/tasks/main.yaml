@@ -1,7 +1,8 @@
-# Edge's instances file on every host of the group edge: one entry for each host of each group in
-# edge_upstreams (decision 4 of Identity's ticket 22). Edge's renderer reads it, as `tooling render` reads
-# deploy/compose/instances.yaml in the single-VM profile. Edge's own container comes with Edge's part of
-# the installation, which this role does not install yet.
+# Edge's instances file and Edge's Docker network on every host of the group edge: one entry for each
+# host of each group in edge_upstreams (decision 4 of Identity's ticket 22). Edge's renderer reads it, as
+# `tooling render` reads deploy/compose/instances.yaml in the single-VM profile. Edge's own container
+# comes with Edge's part of the installation, which this role does not install yet (Edge's ticket 23),
+# and runs on the network edge.
 - name: The inventory names Edge's internal listener
   ansible.builtin.assert:
     that:
@@ -24,3 +25,11 @@
     owner: root
     group: root
     mode: "0644"
+
+# Edge's container runs on this network, which no other container shares: the network rules let only
+# connections from its bridge reach Identity's port and Keycloak's (Identity's design, section 12).
+- name: Edge's own Docker network
+  community.docker.docker_network:
+    name: edge
+    driver_options:
+      com.docker.network.bridge.name: "{{ contelys_bridges.edge }}"

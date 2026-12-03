@@ -83,10 +83,13 @@
   changed_when: false
 
 # No other container shares Keycloak's network, so another container of the host reaches it only
-# through its published ports, where the network rules decide.
+# through its published ports, where the network rules decide. They know the connections of Keycloak's
+# cluster transport by the network's bridge.
 - name: Keycloak's own Docker network
   community.docker.docker_network:
     name: keycloak
+    driver_options:
+      com.docker.network.bridge.name: "{{ contelys_bridges.keycloak }}"
 
 - name: Keycloak runs
   community.docker.docker_container:

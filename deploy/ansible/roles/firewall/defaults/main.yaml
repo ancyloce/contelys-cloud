@@ -1,7 +1,8 @@
-# The ports that the containers of a group's hosts publish, and the groups whose hosts may connect to
-# each. Every other source is refused at that port, a container of the host itself included unless the
-# host belongs to one of those groups. The table is written whole, so each deployable's ports are listed
-# here, by the variables of the role contelys that name them.
+# The ports that the containers of a group's hosts publish, and the groups that may connect to each:
+# their hosts' processes, and the containers on their groups' Docker networks, which the network rules
+# know by the bridges that contelys_bridges names. Every other source is refused at that port, and every
+# other container on any host of the installation. The table is written whole, so each deployable's ports
+# are listed here, by the variables of the role contelys that name them.
 #
 # Identity's listener admits Edge, and the monitoring hosts, from which the blackbox_exporter probes it
 # and Prometheus scrapes its metrics (issue 12 of the phase 1 platform; Identity's design, section 12).

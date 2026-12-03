@@ -29,3 +29,14 @@ keycloak_port: 8445
 # Keycloak's cluster transport, and the failure detection that JGroups runs 50000 ports above it.
 keycloak_transport_port: 7800
 keycloak_failure_detection_port: "{{ keycloak_transport_port | int + 50000 }}"
+
+# The bridge of each group's Docker network, by the group. The containers of a group's deployable run
+# on a Docker network of the group's name, and the network rules know a container by the bridge that its
+# connection arrives on, so the bridge has a fixed name rather than Docker's br-<identifier>. A Linux
+# interface name holds 15 characters at most. The platform's Prometheus and blackbox_exporter, which no
+# role installs yet, run on the network monitoring or on the host's own network.
+contelys_bridges:
+  edge: ct-edge
+  identity: ct-identity
+  keycloak: ct-keycloak
+  monitoring: ct-monitoring
