@@ -10,6 +10,9 @@
 # the gateway address, where the other deployables and Keycloak reach it. The one-shot render is one
 # exception, below, and Kafka's controller and broker, two processes of one product, share a network.
 #
+# Edge counts its shared limits in the profile's Valkey, which runs in every set (Edge detailed design,
+# section 05).
+#
 # The profile identity, switched on once the manifest pins Identity's image, runs Identity with what it
 # needs: PostgreSQL, Kafka without TLS, Keycloak with the application realm, and Mailpit, which takes
 # Keycloak's mail. Every secret of the profile is created once on this host, and the one-shots that
@@ -72,6 +75,42 @@ services:
         target: /etc/edge/routes
         read_only: true
         bind: {create_host_path: false}
+
+  # What the profile's Valkey reads: its certificate for the name valkey from the profile's authority,
+  # and its users, of which Edge's has the password that render created once. It runs as root, without
+  # a network, because it reads the authority's key, which is render's, and hands its files to
+  # Valkey's user.
+  valkey-inputs:
+    image: ${TOOLING_IMAGE}
+    command: [valkey]
+    depends_on:
+      render:
+        condition: service_completed_successfully
+    network_mode: none
+    volumes:
+      - ./state:/state:ro
+      - ./valkey:/valkey
+
+  # Valkey, in which Edge counts its shared limits (Edge detailed design, section 05). It takes TLS
+  # connections alone, accepts a client without a certificate and authenticates Edge by its user and
+  # password, and Edge verifies its certificate for the name valkey. Its counters need no persistence.
+  # While it is down, Edge lets requests pass without counting them, so Edge does not wait for it.
+  valkey:
+    image: ${VALKEY_IMAGE}
+    depends_on:
+      valkey-inputs:
+        condition: service_completed_successfully
+        restart: true
+    restart: unless-stopped
+    command: [valkey-server, --port, "0", --tls-port, "6379",
+              --tls-cert-file, /run/valkey/tls/valkey.crt, --tls-key-file, /run/valkey/tls/valkey.key,
+              --tls-ca-cert-file, /run/valkey/tls/ca.crt, --tls-auth-clients, optional,
+              --aclfile, /run/valkey/users.acl, --save, "", --appendonly, "no"]
+    networks: [valkey]
+    ports:
+      - "${HOST_GATEWAY}:6379:6379"
+    volumes:
+      - ./valkey:/run/valkey:ro
 
   # What the profile's PostgreSQL reads: its certificate from the profile's authority, its client
   # authentication, the password of its superuser and one for each deployable's role and Keycloak's,
@@ -404,6 +443,7 @@ volumes:
 
 networks:
   edge: {}
+  valkey: {}
   postgres: {}
   postgres-roles: {}
   kafka: {}

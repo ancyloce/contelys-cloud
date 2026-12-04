@@ -5,6 +5,8 @@
 # when that profile is switched on, which it is once the version manifest pins the deployable's image.
 edge:
   - {address: edge, port: 9444, weight: 1}
+valkey:
+  - {address: host.docker.internal, port: 6379, weight: 1}
 identity: # profile identity
   - {address: host.docker.internal, port: 8444, weight: 1}
 keycloak: # profile identity
