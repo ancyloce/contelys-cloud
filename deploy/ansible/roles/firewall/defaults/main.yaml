@@ -8,9 +8,11 @@
 # and Prometheus scrapes its metrics (issue 12 of the phase 1 platform; Identity's design, section 12).
 # Keycloak's listener admits Edge, Identity, which exchanges codes there and calls the Admin API, and
 # the monitoring hosts; its cluster transport, and its failure detection, admit the other Keycloak
-# servers.
+# servers. Notifications' listener serves its health endpoints and metrics alone, so it admits the
+# monitoring hosts (Notifications' design, section 10).
 firewall_ports:
   - {group: identity, port: "{{ identity_port }}", clients: [edge, monitoring]}
   - {group: keycloak, port: "{{ keycloak_port }}", clients: [edge, identity, monitoring]}
   - {group: keycloak, port: "{{ keycloak_transport_port }}", clients: [keycloak]}
   - {group: keycloak, port: "{{ keycloak_failure_detection_port }}", clients: [keycloak]}
+  - {group: notifications, port: "{{ notifications_port }}", clients: [monitoring]}

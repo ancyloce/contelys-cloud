@@ -2,13 +2,15 @@
 # group_vars/all/secrets.sops.yaml beside this file, encrypted with SOPS for the recipients of
 # .sops.yaml:
 #
-#   identity_database_password   the passwords of the database roles identity and keycloak, which the
-#   keycloak_database_password   shared PostgreSQL cluster holds
-#   smtp_password                when the SMTP server requires a sign-in
+#   identity_database_password        the passwords of the database roles identity, keycloak and
+#   keycloak_database_password        notifications, which the shared PostgreSQL cluster holds
+#   notifications_database_password
+#   smtp_password                     when the SMTP server requires a sign-in
 #
-# `tooling secrets identity` and `tooling secrets keycloak` write group_vars/identity/secrets.sops.yaml
-# and group_vars/keycloak/secrets.sops.yaml once: Identity's two signing keys, the secrets of its two
-# clients at Keycloak, and the password of Keycloak's first administrator.
+# `tooling secrets identity`, `tooling secrets keycloak` and `tooling secrets notifications` write
+# group_vars/<slug>/secrets.sops.yaml once: Identity's two signing keys, the secrets of its two clients
+# at Keycloak, the password of Keycloak's first administrator, and the secret with which Notifications
+# requests its workload tokens, whose digest Identity's configuration then lists.
 
 # The installation's two public hostnames (ADR 0064).
 application_hostname: app.example.com
@@ -30,7 +32,10 @@ kafka_brokers:
 edge_internal_url: https://edge:9444
 
 # The SMTP setting that Keycloak and Notifications share (Identity's design, section 09): tls is
-# starttls, implicit, or plain to allow plain SMTP explicitly.
+# starttls, implicit, or plain to allow plain SMTP explicitly, which Notifications' role reports as a
+# warning. Notifications trusts the installation's authority beside the public ones, or instead the
+# authority of a relay that no public authority signs, in a file of the inventory that ca names, as
+# in ca: relay-ca.crt. Keycloak's realm does not read ca.
 smtp:
   host: smtp.example.com
   port: 587

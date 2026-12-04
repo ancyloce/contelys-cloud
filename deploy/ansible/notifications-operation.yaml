@@ -1,0 +1,51 @@
+# An operator's command of Notifications' support (Notifications' design, section 08), run in the
+# running instance on the first host of Notifications, with that instance's configuration:
+#
+#   tooling ansible-playbook notifications-operation.yaml -e command=show -e notification=<identifier>
+#   tooling ansible-playbook notifications-operation.yaml -e command=show -e event=<producer>/<event id>
+#   tooling ansible-playbook notifications-operation.yaml -e command=list -e recipient=<identifier>
+#   tooling ansible-playbook notifications-operation.yaml -e command=recover -e "reason='<why>'" -e operator=<who>
+#
+# Ansible splits a value of -e at its spaces unless the value is quoted inside the argument, as the
+# reason is above. show and list print what the ledger holds, without an address. recover alone
+# writes. After a restore of Notifications' database it runs in the steps of section 10 of the
+# design: site.yaml with send.paused set, which the running instances apply without a restart, as in
+#
+#   tooling ansible-playbook site.yaml -e '{"notifications_send": {"paused": true, "concurrency": 4,
+#     "attempts": 5, "backoff": {"first": "1m", "longest": "1h"}}}'
+#
+# then, once the producers' relays have drained and the consumer lag of each of Notifications'
+# subscriptions is zero, recover, and then site.yaml without send.paused. The play prints
+# Notifications' answer, and fails when Notifications refuses.
+- name: An operator's command of Notifications' support
+  hosts: notifications[0]
+  gather_facts: false
+  vars:
+    # What each command takes beside its configuration.
+    notifications_arguments:
+      show: "{{ [notification | default('')] if event is not defined else ['-event', event] }}"
+      list: ["-recipient", "{{ recipient | default('') }}"]
+      recover: ["-operator", "{{ operator | default('') }}", "-reason", "{{ reason | default('') }}"]
+  tasks:
+    - name: The command is show, list or recover, with what it names
+      ansible.builtin.assert:
+        that:
+          - command | default('') in notifications_arguments
+          - notification is not defined or event is not defined
+          - notifications_arguments[command] | select('equalto', '') | list | length == 0
+        fail_msg: >-
+          give -e command=show with -e notification= or -e event=<producer>/<event id>, -e command=list
+          with -e recipient=, or -e command=recover with -e "reason='<why>'" and -e operator=
+        quiet: true
+
+    - name: Notifications answers
+      ansible.builtin.command:
+        argv: >-
+          {{ ['docker', 'exec', 'notifications', '/notifications', command, '-config',
+              '/etc/notifications/config.yaml'] + notifications_arguments[command] }}
+      register: notifications_answer
+      changed_when: command == 'recover'
+
+    - name: What Notifications answered
+      ansible.builtin.debug:
+        msg: "{{ notifications_answer.stdout_lines }}"

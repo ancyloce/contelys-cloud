@@ -36,6 +36,13 @@
 #                             addresses at which Identity reaches its database, Kafka, Keycloak and
 #                             Edge's internal listener, and the file that holds the password of its
 #                             database role. It runs as root, after the first rendering
+#   tooling notifications     writes what Notifications' instance of the profile reads into
+#                             /notifications: its certificate from the authority, its workload secret,
+#                             which tooling identity creates, the copy of its database role's password,
+#                             the evaluator's SMTP setting, with its password, and its configuration. It
+#                             warns of an SMTP setting without TLS. What the profile's other services
+#                             decide comes from the environment, as for identity. It runs as root, after
+#                             tooling identity
 #   tooling realm <file>...   applies Identity's application realm to Keycloak with the play of the set
 #                             (Identity ADR 0001), giving it the variables of each file, in JSON or
 #                             YAML, which the head of the play lists. SSL_CERT_FILE names the
@@ -55,10 +62,11 @@
 #                             offline medium that the operator mounts at /offline, and nowhere else,
 #                             for the recipient that .sops.yaml names for root.sops.yaml alone, whose
 #                             age key stays on that medium. It refuses a recipient of the other secrets
-#   tooling secrets <slug>    creates the secrets of identity or keycloak once, encrypted in
-#                             group_vars/<slug>/secrets.sops.yaml: Identity's two signing keys and the
-#                             secrets of its two clients at Keycloak, or the password of Keycloak's first
-#                             administrator
+#   tooling secrets <slug>    creates the secrets of identity, keycloak or notifications once,
+#                             encrypted in group_vars/<slug>/secrets.sops.yaml: Identity's two signing
+#                             keys and the secrets of its two clients at Keycloak, the password of
+#                             Keycloak's first administrator, or the secret with which Notifications
+#                             requests its workload tokens
 #   tooling sign <name>       reads the certificate in place for the workload <name> on stdin, and prints
 #                             "current" when the issuing authority issued it for <name> and it has more
 #                             than 30 days to run; otherwise a new key, then its certificate and the
@@ -67,7 +75,8 @@
 #                             runs a playbook of deploy/ansible against the inventory, such as site.yaml,
 #                             which installs the set, or identity-operation.yaml
 #
-# identity runs as root, because it reads the authority's key and hands its files to Identity's user.
+# identity and notifications run as root, because they read the authority's key and hand their files to
+# the deployable's user.
 # render, confirm and certificate run as the user apisix (uid 636), so that Edge can read what they
 # write. render also needs the Docker socket, the host's network and EDGE_IMAGE, the pinned image of
 # Edge, because its trial load starts a throwaway Edge through the Docker engine (Edge ADR 0004), and
@@ -92,6 +101,12 @@ OFFLINE=/offline
 # image.
 IDENTITY=/identity
 IDENTITY_USER=65532
+# What Notifications' instance reads, at /etc/notifications, and the user of its image; and the secrets
+# with which the profile's deployables request workload tokens, which identity creates and the
+# deployables' inputs copy.
+NOTIFICATIONS=/notifications
+NOTIFICATIONS_USER=65532
+WORKLOAD=/workload
 
 fail() {
   echo "tooling: $*" >&2
@@ -154,6 +169,9 @@ compose() {
   # and Mailpit, through which Keycloak sends its links.
   profiles=""
   images=""
+  if pinned notifications && ! pinned identity; then
+    fail "compose: the version manifest pins Notifications without Identity, which issues its workload tokens"
+  fi
   if pinned identity; then
     profiles="${profiles:+$profiles,}identity"
     postgres=$(product postgres)
@@ -166,6 +184,13 @@ POSTGRES_IMAGE=$postgres
 KAFKA_IMAGE=$kafka
 KEYCLOAK_IMAGE=$keycloak
 MAILPIT_IMAGE=$mailpit"
+  fi
+  # Notifications needs what Identity does, and sends to the profile's Mailpit unless the evaluator's
+  # SMTP setting names another server.
+  if pinned notifications; then
+    profiles="$profiles,notifications"
+    images="$images
+NOTIFICATIONS_IMAGE=$REGISTRY/notifications@$(digest notifications)"
   fi
   cp "$SET/compose/compose.yaml" "$SET/compose/postgres-roles.sh" "$out/"
   # The instances file holds the entries of the shipped one that name no Compose profile, and those
@@ -448,8 +473,18 @@ identity() {
   done
   rm -rf "$IDENTITY/access"
   mv "$IDENTITY/access.new" "$IDENTITY/access"
-  # The configuration, at the revision of the set. No deployable of the profile requests workload
-  # tokens with a secret yet, so no digest is listed.
+  # The secret of each deployable that the manifest pins and that an access file of the set names as a
+  # caller, created once: Identity's configuration lists its digest (design section 06), and the
+  # deployable's inputs copy it. The library reads the secret without the newline that ends its file.
+  [ -d "$WORKLOAD" ] || fail "identity: mount the directory of the workload secrets at $WORKLOAD"
+  chmod 700 "$WORKLOAD"
+  digests=""
+  for slug in $(sed -n 's/^  [A-Za-z]*: *\[\(.*\)\] *$/\1/p' "$SET"/access/*.yaml | tr ',' '\n' | tr -d ' ' | sort -u); do
+    if [ "$slug" = identity ] || ! pinned "$slug"; then continue; fi
+    once "$WORKLOAD/$slug" openssl rand -hex 32
+    digests="${digests:+$digests, }$slug: [$(tr -d '\n' < "$WORKLOAD/$slug" | sha256sum | cut -d ' ' -f 1)]"
+  done
+  # The configuration, at the revision of the set.
   replace "$IDENTITY/config.yaml" <<CONFIG
 revision: $COMMIT
 listen: ":8443"
@@ -477,10 +512,106 @@ kafka:
 edge:
   internal_url: "$IDENTITY_EDGE_URL"
 access_files: /etc/identity/access
-secret_digests: {}
+secret_digests: {$digests}
 CONFIG
   chown -R "$IDENTITY_USER:$IDENTITY_USER" "$IDENTITY"
   chmod -R go-rwx "$IDENTITY"
+}
+
+# smtp <key> prints a value of the evaluator's SMTP setting, /etc/contelys/smtp.yaml, in the form of
+# the realm's play: one "key: value" per line under smtp.
+smtp() {
+  sed -n "s/^  $1: *\"\{0,1\}\([^\"#]*[^\" #]\)\"\{0,1\} *\(#.*\)\{0,1\}$/\1/p" /etc/contelys/smtp.yaml
+}
+
+notifications() {
+  inputs notifications "$NOTIFICATIONS"
+  [ -n "${NOTIFICATIONS_DATABASE_URL:-}" ] && [ -n "${NOTIFICATIONS_KAFKA_BROKERS:-}" ] && [ -n "${NOTIFICATIONS_EDGE_URL:-}" ] ||
+    fail "notifications: NOTIFICATIONS_DATABASE_URL, NOTIFICATIONS_KAFKA_BROKERS and NOTIFICATIONS_EDGE_URL name what Notifications reaches, which the profile does not hold yet"
+  [ -s "${NOTIFICATIONS_DATABASE_PASSWORD_FILE:-}" ] ||
+    fail "notifications: NOTIFICATIONS_DATABASE_PASSWORD_FILE names the file that holds the password of Notifications' database role"
+  [ -s "$WORKLOAD/notifications" ] ||
+    fail "notifications: $WORKLOAD/notifications holds no workload secret, which tooling identity creates"
+  # send.paused, which the steps after a restore set (Notifications' design, section 10), and which a
+  # running instance applies without a restart.
+  paused=${NOTIFICATIONS_SEND_PAUSED:-false}
+  case $paused in
+    true | false) ;;
+    *) fail "notifications: NOTIFICATIONS_SEND_PAUSED is $paused, not true or false" ;;
+  esac
+  hostnames notifications
+  host=$(smtp host)
+  port=$(smtp port)
+  from=$(smtp from)
+  tls=$(smtp tls)
+  username=$(smtp username)
+  [ -n "$host" ] && [ -n "$port" ] && [ -n "$from" ] || fail "notifications: the SMTP setting names no host, port and from"
+  # The setting's plain is Notifications' none, which every instance also reports as a warning.
+  case $tls in
+    starttls | implicit) ;;
+    plain)
+      # The profile's own Mailpit takes STARTTLS from the profile's authority, so it is never sent
+      # to without TLS (Notifications' design, section 10).
+      [ "$host" != mailpit ] || fail "notifications: the profile's Mailpit takes STARTTLS, so name tls: starttls for it"
+      tls=none
+      echo "tooling: WARNING: the SMTP setting's tls is plain, so Notifications sends every email to $host without TLS" >&2
+      ;;
+    *) fail "notifications: the SMTP setting's tls is $tls, not starttls, implicit or plain" ;;
+  esac
+  [ -z "$username" ] || [ "$tls" != none ] || fail "notifications: the SMTP setting names a username without TLS"
+  chown "$NOTIFICATIONS_USER:$NOTIFICATIONS_USER" "$NOTIFICATIONS"
+
+  # Notifications' certificate, for the name notifications, and the authority that it trusts, which
+  # also verifies the profile's Mailpit beside the public authorities (ADR 0039).
+  issue "$NOTIFICATIONS/tls" notifications notifications
+  cp "$CA/ca.crt" "$NOTIFICATIONS/tls/ca.crt"
+  mkdir -p "$NOTIFICATIONS/secrets"
+  replace "$NOTIFICATIONS/secrets/workload-secret" < "$WORKLOAD/notifications"
+  replace "$NOTIFICATIONS/secrets/database-password" < "$NOTIFICATIONS_DATABASE_PASSWORD_FILE"
+  credential=""
+  if [ -n "$username" ]; then
+    [ -s /etc/contelys/smtp-password ] || fail "notifications: the SMTP setting names a username, and smtp-password beside it is empty"
+    replace "$NOTIFICATIONS/secrets/smtp-password" < /etc/contelys/smtp-password
+    credential="
+  username: \"$username\"
+  password_file: /etc/notifications/secrets/smtp-password"
+  else
+    rm -f "$NOTIFICATIONS/secrets/smtp-password"
+  fi
+  # The configuration, at the revision of the set. The profile's Kafka takes no TLS, and the keys
+  # without an installation's value take the provisional values of deploy/ansible/roles/notifications/
+  # defaults/main.yaml (Notifications' design, section 10).
+  replace "$NOTIFICATIONS/config.yaml" <<CONFIG
+revision: $COMMIT
+listen: ":8443"
+tls:
+  certificate: /etc/notifications/tls/notifications.crt
+  key: /etc/notifications/tls/notifications.key
+  authority: /etc/notifications/tls/ca.crt
+database:
+  url: "$NOTIFICATIONS_DATABASE_URL"
+  password_file: /etc/notifications/secrets/database-password
+kafka:
+  brokers: ["$NOTIFICATIONS_KAFKA_BROKERS"]
+internal:
+  url: "$NOTIFICATIONS_EDGE_URL"
+  secret_file: /etc/notifications/secrets/workload-secret
+smtp:
+  host: "$host"
+  port: $port
+  tls: $tls
+  ca: /etc/notifications/tls/ca.crt
+  from: "$from"$credential
+  timeouts: {connect: 10s, command: 30s, content: 60s}
+email:
+  enabled: true
+send: {paused: $paused, concurrency: 4, attempts: 5, backoff: {first: 1m, longest: 1h}}
+links:
+  base: https://$application
+retention: {personalData: 720h, identities: 384h}
+CONFIG
+  chown -R "$NOTIFICATIONS_USER:$NOTIFICATIONS_USER" "$NOTIFICATIONS"
+  chmod -R go-rwx "$NOTIFICATIONS"
 }
 
 realm() {
@@ -575,8 +706,8 @@ secrets() {
   inventory secrets
   file=group_vars/$1/secrets.sops.yaml
   case $1 in
-    identity | keycloak) ;;
-    *) fail "secrets: tooling creates the secrets of identity and keycloak" ;;
+    identity | keycloak | notifications) ;;
+    *) fail "secrets: tooling creates the secrets of identity, keycloak and notifications" ;;
   esac
   if [ -e "$INVENTORY/$file" ]; then
     echo "tooling: $file exists, and stays as it is"
@@ -592,6 +723,9 @@ secrets() {
       ;;
     keycloak)
       printf 'keycloak_admin_password: %s\n' "$(openssl rand -hex 32)" | encrypt "$file"
+      ;;
+    notifications)
+      printf 'notifications_workload_secret: %s\n' "$(openssl rand -hex 32)" | encrypt "$file"
       ;;
   esac
   echo "tooling: wrote $file, encrypted for the recipients of .sops.yaml"
@@ -646,10 +780,11 @@ case "${1:-}" in
   mailpit) [ $# -eq 1 ] || fail "usage: tooling mailpit"; mailpit ;;
   valkey) [ $# -eq 1 ] || fail "usage: tooling valkey"; valkey ;;
   identity) [ $# -eq 1 ] || fail "usage: tooling identity"; identity ;;
+  notifications) [ $# -eq 1 ] || fail "usage: tooling notifications"; notifications ;;
   realm) [ $# -ge 2 ] || fail "usage: tooling realm <file of variables>..."; shift; realm "$@" ;;
   ca) [ $# -eq 1 ] || fail "usage: tooling ca"; installation_ca ;;
-  secrets) [ $# -eq 2 ] || fail "usage: tooling secrets identity|keycloak"; secrets "$2" ;;
+  secrets) [ $# -eq 2 ] || fail "usage: tooling secrets identity|keycloak|notifications"; secrets "$2" ;;
   sign) [ $# -eq 2 ] || fail "usage: tooling sign <name>"; sign "$2" ;;
   ansible-playbook) [ $# -ge 2 ] || fail "usage: tooling ansible-playbook <playbook> [<argument>...]"; shift; playbook "$@" ;;
-  *) fail "usage: tooling compose <dir> | render | confirm | apply | certificate <name> | postgres <role>... | keycloak | mailpit | identity | realm <file>... | ca | secrets identity|keycloak | sign <name> | ansible-playbook <playbook> [<argument>...]" ;;
+  *) fail "usage: tooling compose <dir> | render | confirm | apply | certificate <name> | postgres <role>... | keycloak | mailpit | identity | notifications | realm <file>... | ca | secrets identity|keycloak|notifications | sign <name> | ansible-playbook <playbook> [<argument>...]" ;;
 esac

@@ -44,6 +44,10 @@ all:
     keycloak:
       hosts:
         vm-3: {}
+    notifications:
+      hosts:
+        vm-1: {}
+        vm-2: {}
     monitoring:
       hosts:
         vm-3: {}

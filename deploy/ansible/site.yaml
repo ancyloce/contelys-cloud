@@ -1,10 +1,11 @@
 # Installs what the version manifest of the set pins on the hosts of the operator's inventory, as
-# containers under Docker (ADR 0022, ADR 0058), so far the network rules, Keycloak with the application
-# realm, Identity, and Edge's instances file. The shared PostgreSQL cluster and Kafka's brokers, the
-# groups postgres and kafka, come with their own roles, so until then their hosts get the network rules
-# alone. The hosts need Docker, nftables, and Python with requests, which community.docker
-# calls Docker's API with (Debian's python3-requests). They receive images and files alone.
-# Run it from the tooling image of the set, as the user who owns the inventory:
+# containers under Docker (ADR 0022, ADR 0058), so far the network rules, Keycloak with the
+# application realm, Identity, Notifications, and Edge's instances file. The shared PostgreSQL
+# cluster and Kafka's brokers, the groups postgres and kafka, come with their own roles, so until
+# then their hosts get the network rules alone. The hosts need Docker, nftables, and Python with
+# requests, which community.docker calls Docker's API with (Debian's python3-requests). They receive
+# images and files alone. Run it from the tooling image of the set, as the user who owns the
+# inventory:
 #
 #   docker run --rm --user "$(id -u):$(id -g)" -v <inventory>:/inventory -v <age key>:/run/age/key:ro \
 #     -e SOPS_AGE_KEY_FILE=/run/age/key -v "$SSH_AUTH_SOCK:/run/ssh-agent" -e SSH_AUTH_SOCK=/run/ssh-agent \
@@ -43,6 +44,15 @@
   roles:
     - identity
 
+# Notifications reaches Identity through Edge's internal listener for its workload tokens, and
+# reports ready without it (Notifications' design, section 10).
+- name: Notifications, one host at a time
+  hosts: notifications
+  gather_facts: false
+  serial: 1
+  roles:
+    - notifications
+
 - name: Edge's instances file on the hosts of Edge
   hosts: edge
   gather_facts: false
@@ -57,3 +67,13 @@
       ansible.builtin.include_role:
         name: identity
         tasks_from: monitoring
+
+- name: Notifications' alert rules and targets on the monitoring hosts
+  hosts: monitoring
+  gather_facts: false
+  tasks:
+    - name: Notifications' part of the monitoring, when the inventory runs Notifications
+      ansible.builtin.include_role:
+        name: notifications
+        tasks_from: monitoring
+      when: groups['notifications'] | default([]) | length > 0

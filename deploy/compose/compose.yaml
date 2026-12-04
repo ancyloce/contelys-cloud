@@ -17,6 +17,11 @@
 # needs: PostgreSQL, Kafka without TLS, Keycloak with the application realm, and Mailpit, which takes
 # Keycloak's mail. Every secret of the profile is created once on this host, and the one-shots that
 # write a service's inputs run before it at every start.
+#
+# The profile notifications, switched on once the manifest pins Notifications' image beside Identity's,
+# runs Notifications on what the profile identity runs: it sends to Mailpit over STARTTLS, and asks
+# Identity for its workload tokens through Edge's internal listener with a secret that identity-inputs
+# creates once.
 name: contelys
 
 services:
@@ -119,7 +124,7 @@ services:
   postgres-inputs:
     image: ${TOOLING_IMAGE}
     profiles: [identity]
-    command: [postgres, identity, keycloak]
+    command: [postgres, identity, keycloak, notifications]
     depends_on:
       render:
         condition: service_completed_successfully
@@ -401,6 +406,7 @@ services:
       - ./state:/state:ro
       - ./postgres/roles:/postgres-roles:ro
       - ./identity:/identity
+      - ./workload:/workload
 
   # An operator disables, enables or erases a principal with the instance's configuration (Identity's
   # design, section 07):
@@ -436,6 +442,76 @@ services:
     volumes:
       - ./identity:/etc/identity:ro
 
+  # Writes what Notifications' instance reads, from the tooling image of the set (ADR 0058): its
+  # certificate from the profile's certificate authority, its workload secret, the copy of its database
+  # role's password, the evaluator's SMTP setting with its password, and its configuration, with
+  # send.paused from NOTIFICATIONS_SEND_PAUSED. It warns when that setting sends without TLS, and
+  # refuses it for the profile's own Mailpit. It runs as root, without a network, because it reads the
+  # authority's key, which is render's, and hands its files to Notifications' user.
+  notifications-inputs:
+    image: ${TOOLING_IMAGE}
+    profiles: [notifications]
+    command: [notifications]
+    depends_on:
+      identity-inputs:
+        condition: service_completed_successfully
+    network_mode: none
+    environment:
+      NOTIFICATIONS_DATABASE_URL: postgres://notifications@postgres:5432/notifications?sslmode=verify-full&sslrootcert=/etc/notifications/tls/ca.crt
+      NOTIFICATIONS_DATABASE_PASSWORD_FILE: /postgres-roles/notifications
+      NOTIFICATIONS_KAFKA_BROKERS: host.docker.internal:9092
+      NOTIFICATIONS_EDGE_URL: https://edge:9444
+      NOTIFICATIONS_SEND_PAUSED: ${NOTIFICATIONS_SEND_PAUSED:-false}
+    volumes:
+      - ./installation.yaml:/etc/contelys/installation.yaml:ro
+      - ./smtp.yaml:/etc/contelys/smtp.yaml:ro
+      - ./smtp-password:/etc/contelys/smtp-password:ro
+      - ./state:/state:ro
+      - ./postgres/roles:/postgres-roles:ro
+      - ./workload:/workload:ro
+      - ./notifications:/notifications
+
+  # Support asks the running instance (Notifications' design, section 08):
+  #
+  #   docker compose exec notifications /notifications show -config /etc/notifications/config.yaml <id>
+  #   docker compose exec notifications /notifications list -config /etc/notifications/config.yaml \
+  #     -recipient <principal or invitation>
+  #
+  # After a restore of the database, recover runs in the steps of section 10 of the design: sending
+  # paused, which the running instance applies without a restart, then, once the producers' relays
+  # have drained and the consumer lag of each of Notifications' subscriptions is zero, recover, and
+  # sending resumed:
+  #
+  #   NOTIFICATIONS_SEND_PAUSED=true docker compose run --rm --no-deps notifications-inputs
+  #   docker compose exec notifications /notifications recover -config /etc/notifications/config.yaml \
+  #     -operator <name> -reason <why>
+  #   docker compose run --rm --no-deps notifications-inputs
+  notifications:
+    image: ${NOTIFICATIONS_IMAGE:-}
+    profiles: [notifications]
+    # Notifications reads its certificate at its start, so it starts again when another set writes its
+    # inputs again; its configuration's live keys it applies itself.
+    depends_on:
+      notifications-inputs:
+        condition: service_completed_successfully
+        restart: true
+      postgres-roles:
+        condition: service_completed_successfully
+      identity-topic:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    # An instance waits 5 s for the runs of its send jobs, up to 10 s for its listener, and then sends
+    # its last spans.
+    stop_grace_period: 30s
+    networks: [notifications]
+    extra_hosts:
+      - host.docker.internal:host-gateway
+      - postgres:host-gateway
+      - mailpit:host-gateway
+      - edge:host-gateway
+    volumes:
+      - ./notifications:/etc/notifications:ro
+
 volumes:
   postgres: {}
   kafka-controller: {}
@@ -452,3 +528,4 @@ networks:
   keycloak: {}
   realm: {}
   identity: {}
+  notifications: {}

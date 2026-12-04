@@ -1,0 +1,33 @@
+# Notifications' part on the monitoring hosts: its alert rules, where the platform's Prometheus loads
+# them, and its targets, Notifications' listener on each host, which the blackbox_exporter probes for
+# the expiry of its certificate and Prometheus scrapes for /metrics (Notifications' design, section 10;
+# ADR 0066; issue 19 of the phase 1 platform).
+- name: The directories of the rules and the targets
+  ansible.builtin.file:
+    path: "{{ notifications_prometheus_etc }}/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [rules, targets]
+
+- name: Notifications' alert rules
+  ansible.builtin.copy:
+    src: "{{ contelys_set }}/alerts/notifications.rules.yaml"
+    dest: "{{ notifications_prometheus_etc }}/rules/notifications.rules.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Notifications' targets
+  ansible.builtin.copy:
+    content: |
+      # Written by Ansible (deploy/ansible/roles/notifications): Notifications' listener on each host.
+      # Each one presents a certificate for the name notifications from the installation's authority.
+      {{ [{'targets': groups['notifications'] | map('extract', hostvars, 'internal_address')
+                      | map('regex_replace', '$', ':' ~ notifications_port) | sort,
+           'labels': {'deployable': 'notifications', 'server_name': 'notifications'}}] | to_nice_yaml(indent=2) }}
+    dest: "{{ notifications_prometheus_etc }}/targets/notifications.yaml"
+    owner: root
+    group: root
+    mode: "0644"

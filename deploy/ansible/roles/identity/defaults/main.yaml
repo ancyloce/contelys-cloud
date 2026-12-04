@@ -6,8 +6,12 @@ identity_user: 65532
 # Keycloak's internal address, whose certificate Identity verifies for the name keycloak.
 identity_keycloak_url: https://keycloak:{{ keycloak_port }}
 # The digests of the secrets of the deployables that request workload tokens, by slug: SHA-256 of
-# each secret in lowercase hex, and two while one rotates (Identity's design, section 06).
-identity_secret_digests: {}
+# each secret in lowercase hex, and two while one rotates (Identity's design, section 06). Without an
+# operator's own, Notifications' secret, which tooling secrets notifications creates, when the inventory
+# runs Notifications. An operator who rotates it lists both digests here.
+identity_secret_digests: >-
+  {{ {'notifications': [hostvars[groups['notifications'] | first]['notifications_workload_secret'] | hash('sha256')]}
+     if groups['notifications'] | default([]) | length > 0 else {} }}
 # The OpenTelemetry Collector that receives Identity's spans, a provisional key until issue 11 of the
 # phase 1 platform places the Collector. Without it Identity drops its spans.
 identity_collector_url: ""

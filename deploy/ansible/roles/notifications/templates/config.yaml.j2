@@ -1,0 +1,42 @@
+# Written by Ansible (deploy/ansible/roles/notifications): Notifications' configuration at the revision
+# of the set (Notifications' design, section 10).
+revision: {{ contelys_revision }}
+listen: ":8443"
+tls:
+  certificate: /etc/notifications/tls/notifications.crt
+  key: /etc/notifications/tls/notifications.key
+  authority: /etc/notifications/tls/ca.crt
+database:
+  url: "postgres://notifications@{{ postgres_address }}/notifications?sslmode=verify-full&sslrootcert=/etc/notifications/tls/ca.crt"
+  password_file: /etc/notifications/secrets/database-password
+# Every broker is verified against the installation's authority, for the name in its address.
+kafka:
+  brokers: {{ kafka_brokers | to_json }}
+  tls: true
+internal:
+  url: {{ edge_internal_url }}
+  secret_file: /etc/notifications/secrets/workload-secret
+# The installation's SMTP setting, which Keycloak shares. Its plain is Notifications' none. The
+# authority that its ca names, or else the installation's, joins the public ones, for a mail server
+# that no public authority certified.
+smtp:
+  host: {{ smtp.host | to_json }}
+  port: {{ smtp.port }}
+  tls: {{ notifications_smtp_tls }}
+  ca: /etc/notifications/tls/{{ 'smtp-ca.crt' if smtp.ca is defined else 'ca.crt' }}
+  from: {{ smtp.from | to_json }}
+{% if notifications_smtp_account | bool %}
+  username: {{ smtp.username | to_json }}
+  password_file: /etc/notifications/secrets/smtp-password
+{% endif %}
+  timeouts: {{ notifications_smtp_timeouts | to_json }}
+email:
+  enabled: {{ notifications_email_enabled | bool | to_json }}
+send: {{ notifications_send | to_json }}
+links:
+  base: https://{{ application_hostname }}
+retention: {{ notifications_retention | to_json }}
+{% if notifications_collector_url %}
+telemetry:
+  collector_url: {{ notifications_collector_url }}
+{% endif %}

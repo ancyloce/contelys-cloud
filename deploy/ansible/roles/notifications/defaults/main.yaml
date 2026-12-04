@@ -1,0 +1,20 @@
+# Notifications' image, by the digest that the version manifest pins.
+notifications_image: "{{ contelys_registry }}/notifications@{{ contelys_manifest.deployables.notifications.digest }}"
+# What an instance reads at /etc/notifications, and the user of its image, who owns it.
+notifications_etc: "{{ contelys_etc }}/notifications"
+notifications_user: 65532
+# The keys of Notifications' design, section 10, that the installation's own settings do not give.
+# Each is a provisional value, to be set with the first measurements, and an operator's inventory may
+# replace it. The SMTP timeouts add up to the send deadline. The second retention period is refused
+# below one day longer than the longest retention of a subscribed topic, 15 days for
+# identity.principal.
+notifications_email_enabled: true
+notifications_smtp_timeouts: {connect: 10s, command: 30s, content: 60s}
+notifications_send: {paused: false, concurrency: 4, attempts: 5, backoff: {first: 1m, longest: 1h}}
+notifications_retention: {personalData: 720h, identities: 384h}
+# The OpenTelemetry Collector that receives Notifications' spans, a provisional key, as Identity's is,
+# until issue 11 of the phase 1 platform places the Collector. Without it Notifications drops its spans.
+notifications_collector_url: ""
+# Where the monitoring hosts keep the alert rules that Prometheus loads and the targets that the
+# blackbox_exporter probes and Prometheus scrapes (issue 19 of the phase 1 platform; ADR 0066).
+notifications_prometheus_etc: "{{ contelys_etc }}/prometheus"

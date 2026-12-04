@@ -26,6 +26,7 @@ contelys_etc: /etc/contelys
 # edge_internal_url.
 identity_port: 8444
 keycloak_port: 8445
+notifications_port: 8446
 # Keycloak's cluster transport, and the failure detection that JGroups runs 50000 ports above it.
 keycloak_transport_port: 7800
 keycloak_failure_detection_port: "{{ keycloak_transport_port | int + 50000 }}"
@@ -40,3 +41,4 @@ contelys_bridges:
   identity: ct-identity
   keycloak: ct-keycloak
   monitoring: ct-monitoring
+  notifications: ct-notification

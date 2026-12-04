@@ -1,10 +1,13 @@
 # The installation's SMTP setting, through which Keycloak sends the links of registration and of a
-# forgotten password, in the form of the realm's play (services/identity/realm/realm.yaml). The
-# profile's Mailpit takes every mail and shows it on http://127.0.0.1:8025 of this host, and sends
-# none on. To send real mail, name your server here: host, port, from, and tls, which is starttls,
-# implicit, or plain to allow plain SMTP. For a server that requires a sign-in, add username and
-# password_file: /etc/contelys/smtp-password, and write the password into smtp-password beside this
-# file. Then run `docker compose run --rm realm`.
+# forgotten password, and Notifications its emails, in the form of the realm's play
+# (services/identity/realm/realm.yaml). The profile's Mailpit takes every mail and shows it on
+# http://127.0.0.1:8025 of this host, and sends none on. To send real mail, name your server here:
+# host, port, from, and tls, which is starttls, implicit, or plain to allow plain SMTP. For a server
+# that requires a sign-in, add username and password_file: /etc/contelys/smtp-password, and write
+# the password into smtp-password beside this file. Then run `docker compose run --rm realm` for
+# Keycloak, and for Notifications `docker compose run --rm --no-deps notifications-inputs`, which
+# reads the setting again, and `docker compose restart notifications`. Notifications sends over
+# plain SMTP only with a warning, and with a username only over TLS.
 smtp:
   host: mailpit
   port: 1025

@@ -18,6 +18,7 @@
 !services/*/route-fragment.yaml
 !services/identity/realm
 !services/identity/alerts/identity.rules.yaml
+!services/notifications/alerts/notifications.rules.yaml
 !services/identity/test/scenario/ansible/requirements.txt
 !services/identity/test/scenario/ansible/requirements.yml
 !platform/*/route-fragment.yaml

@@ -1,0 +1,165 @@
+# Notifications on every host of the group notifications, which holds two hosts at least (Notifications'
+# design, section 10). Every secret reaches an instance as a file (ADR 0020). The play runs one host at a
+# time. An instance starts again when a key changes that only a restart applies, or a file that it reads
+# at its start; a change of a live key, or of the revision alone, it applies itself.
+- name: The inventory gives what Notifications needs
+  ansible.builtin.assert:
+    that:
+      - groups['notifications'] | length >= 2
+      - contelys_manifest.deployables.notifications.digest is string
+      - contelys_manifest.deployables.notifications.digest is match('^sha256:')
+      - application_hostname is defined
+      - postgres_address is defined
+      - kafka_brokers | default([]) | length > 0
+      - edge_internal_url is defined
+      - smtp.host is defined and smtp.port is defined and smtp.from is defined
+      - smtp.tls | default('') in ['starttls', 'implicit', 'plain']
+      - smtp.username is not defined or smtp_password is defined
+      - smtp.username is not defined or smtp.tls != 'plain'
+      - smtp.ca is not defined or (contelys_inventory ~ '/' ~ smtp.ca) is file
+      - notifications_database_password is defined
+      - notifications_workload_secret is defined
+    fail_msg: >-
+      Notifications runs on two hosts of the group notifications at least, from an image that the version
+      manifest pins. The inventory names application_hostname, postgres_address, kafka_brokers,
+      edge_internal_url and smtp, whose tls is starttls, implicit or plain, which names a username only
+      over TLS, and whose ca names a file of the inventory. Its encrypted group variables hold
+      notifications_database_password, smtp_password with a username, and the secret that tooling
+      secrets notifications creates
+    quiet: true
+
+# The installation's checks report plain SMTP as a warning (spec, story 30), as the signal mail-tls of
+# every instance does.
+- name: The installation's SMTP setting sends without TLS
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: smtp.tls is plain, so Notifications sends every email, with its links, to {{ smtp.host }}
+      without TLS (smtp.tls none). Name starttls or implicit unless the mail server cannot take TLS.
+  when: smtp.tls == 'plain'
+  run_once: true
+
+# As Keycloak's realm does, the setting names an account when it names a username.
+- name: The SMTP setting in Notifications' words
+  ansible.builtin.set_fact:
+    notifications_smtp_tls: "{{ 'none' if smtp.tls == 'plain' else smtp.tls }}"
+    notifications_smtp_account: "{{ smtp.username is defined }}"
+
+- name: The directories that Notifications reads
+  ansible.builtin.file:
+    path: "{{ notifications_etc }}/{{ item }}"
+    state: directory
+    owner: "{{ notifications_user }}"
+    group: "{{ notifications_user }}"
+    mode: "0700"
+  loop: ["", tls, secrets]
+
+- name: Notifications' certificate, for the name notifications
+  ansible.builtin.include_role:
+    name: certificate
+  vars:
+    certificate_name: notifications
+    certificate_dir: "{{ notifications_etc }}/tls"
+    certificate_owner: "{{ notifications_user }}"
+    certificate_group: "{{ notifications_user }}"
+
+- name: Notifications' secrets
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ notifications_etc }}/secrets/{{ item.name }}"
+    owner: "{{ notifications_user }}"
+    group: "{{ notifications_user }}"
+    mode: "0400"
+  loop: >-
+    {{ [{'name': 'database-password', 'content': notifications_database_password},
+        {'name': 'workload-secret', 'content': notifications_workload_secret}]
+       + ([{'name': 'smtp-password', 'content': smtp_password}] if notifications_smtp_account | bool else []) }}
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+
+- name: No SMTP password without a username
+  ansible.builtin.file:
+    path: "{{ notifications_etc }}/secrets/smtp-password"
+    state: absent
+  when: not notifications_smtp_account | bool
+
+# A relay that no public authority signs, whose authority smtp.ca names in the inventory (spec, story
+# 31). Without it, the installation's authority verifies the mail server.
+- name: The authority of the mail server that smtp.ca names
+  ansible.builtin.copy:
+    src: "{{ contelys_inventory }}/{{ smtp.ca }}"
+    dest: "{{ notifications_etc }}/tls/smtp-ca.crt"
+    owner: "{{ notifications_user }}"
+    group: "{{ notifications_user }}"
+    mode: "0400"
+  when: smtp.ca is defined
+
+- name: No authority of a mail server without smtp.ca
+  ansible.builtin.file:
+    path: "{{ notifications_etc }}/tls/smtp-ca.crt"
+    state: absent
+  when: smtp.ca is not defined
+
+- name: Notifications' configuration
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ notifications_etc }}/config.yaml"
+    owner: "{{ notifications_user }}"
+    group: "{{ notifications_user }}"
+    mode: "0400"
+
+# The configuration without the live keys and the revision, which a running instance applies itself
+# (design, section 10), and every other file that an instance reads.
+- name: The digest of the files that Notifications reads beside its configuration
+  ansible.builtin.shell: >-
+    set -o pipefail &&
+    find {{ notifications_etc }} -type f ! -name config.yaml | sort | xargs sha256sum | sha256sum | cut -d ' ' -f 1
+  register: notifications_files
+  changed_when: false
+
+- name: What only a restart applies
+  ansible.builtin.set_fact:
+    notifications_inputs: >-
+      {{ (notifications_files.stdout ~ (lookup('ansible.builtin.template', 'config.yaml.j2') | from_yaml
+          | combine({'revision': none, 'retention': none,
+                     'send': {'paused': none, 'attempts': none, 'backoff': none}}, recursive=true)
+          | to_json(sort_keys=true))) | hash('sha256') }}
+
+# No other container shares Notifications' network, so another container of the host reaches it only
+# through its published port, where the network rules decide.
+- name: Notifications' own Docker network
+  community.docker.docker_network:
+    name: notifications
+    driver_options:
+      com.docker.network.bridge.name: "{{ contelys_bridges.notifications }}"
+
+- name: Notifications runs
+  community.docker.docker_container:
+    name: notifications
+    image: "{{ notifications_image }}"
+    state: started
+    restart_policy: unless-stopped
+    network_mode: notifications
+    networks:
+      - name: notifications
+    published_ports:
+      - "{{ notifications_port }}:8443"
+    etc_hosts: "{{ contelys_hosts }}"
+    volumes:
+      - "{{ notifications_etc }}:/etc/notifications:ro"
+    labels:
+      contelys.inputs: "{{ notifications_inputs }}"
+    # A stopping instance waits up to 5 s for the runs of its send jobs and up to 10 s for its
+    # listener, and then exports its last spans, one attempt taking up to the exporter's 10 s. 30 s
+    # covers that, and a collector that does not answer costs only those spans.
+    stop_timeout: 30
+
+# The image's health check asks the readiness endpoint, so a host is done once its instance is ready,
+# before the next host's instance starts again.
+- name: Notifications is ready
+  community.docker.docker_container_info:
+    name: notifications
+  register: notifications_state
+  until: notifications_state.container.State.Health.Status == 'healthy'
+  retries: 40
+  delay: 3
