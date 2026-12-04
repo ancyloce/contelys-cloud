@@ -24,6 +24,10 @@
 #                             unless the project holds smtp.yaml, the evaluator's own SMTP setting in
 #                             the play's form. It runs as root, after the first rendering
 #   tooling mailpit           writes the certificate of the profile's Mailpit into /mailpit
+#   tooling valkey            writes what the profile's Valkey reads into /valkey: its certificate for
+#                             the name valkey and its users, of which Edge's alone is on, with the
+#                             password that the first rendering created. It runs as root, after the
+#                             first rendering
 #   tooling identity          writes what Identity's instance of the profile reads into /identity: its
 #                             certificate from the authority, its two signing keys and the secrets of
 #                             its two clients at Keycloak, which it creates once, the access files of
@@ -184,6 +188,7 @@ MAILPIT_IMAGE=$mailpit"
   {
     echo "TOOLING_IMAGE=$TOOLING_IMAGE"
     echo "EDGE_IMAGE=$REGISTRY/edge@$edge"
+    echo "VALKEY_IMAGE=$(product valkey)"
     if [ -n "$profiles" ]; then
       echo "COMPOSE_PROFILES=$profiles"
       echo "$images"
@@ -257,6 +262,11 @@ render() {
   # Edge's own certificate, for the name edge, serves its internal listener.
   issue "$STATE/secrets" edge edge
   cp "$CA/ca.crt" "$STATE/secrets/ca.crt"
+  # The password of Edge's user at Valkey, created once, when the instances file lists Valkey, in
+  # which Edge counts its shared limits (Edge detailed design, section 05).
+  if grep -q '^valkey:' /etc/contelys/instances.yaml; then
+    (umask 077 && once "$STATE/secrets/valkey.password" openssl rand -hex 32)
+  fi
   # The route fragments of the deployables that the installation runs: those whose image the manifest
   # pins, which Edge refuses without instances, and those that the instances file lists. The set
   # carries the fragment of every deployable, also of one that has no version yet.
@@ -378,6 +388,21 @@ VARIABLES
 mailpit() {
   inputs mailpit /mailpit
   issue /mailpit/tls mailpit mailpit
+}
+
+# valkey writes Valkey's certificate and its users. Edge's user may run the limiter's script on the
+# limiter's counters and nothing else (Edge detailed design, section 05), and the file holds the hash
+# of its password, without the newline that ends the password's file. The default user is off.
+valkey() {
+  inputs valkey /valkey
+  password=$STATE/secrets/valkey.password
+  [ -s "$password" ] || fail "valkey: Edge has no password at Valkey yet, which the first rendering creates"
+  issue /valkey/tls valkey valkey
+  cp "$CA/ca.crt" /valkey/tls/ca.crt
+  hash=$(tr -d '\n' < "$password" | sha256sum | cut -d ' ' -f 1)
+  printf 'user default off\nuser edge on #%s resetkeys ~plugin-limit-count:* resetchannels -@all +eval +evalsha +pttl +set +incrby\n' \
+    "$hash" | replace /valkey/users.acl
+  chown -R 999:999 /valkey
 }
 
 # once <file> <command>... writes what the command prints into the file, unless the file holds
@@ -619,6 +644,7 @@ case "${1:-}" in
   postgres) [ $# -ge 2 ] || fail "usage: tooling postgres <role>..."; shift; postgres "$@" ;;
   keycloak) [ $# -eq 1 ] || fail "usage: tooling keycloak"; keycloak ;;
   mailpit) [ $# -eq 1 ] || fail "usage: tooling mailpit"; mailpit ;;
+  valkey) [ $# -eq 1 ] || fail "usage: tooling valkey"; valkey ;;
   identity) [ $# -eq 1 ] || fail "usage: tooling identity"; identity ;;
   realm) [ $# -ge 2 ] || fail "usage: tooling realm <file of variables>..."; shift; realm "$@" ;;
   ca) [ $# -eq 1 ] || fail "usage: tooling ca"; installation_ca ;;
