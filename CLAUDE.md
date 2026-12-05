@@ -33,6 +33,7 @@ npm ci                                        # install Nx, the only root depend
 git config core.hooksPath tools/git-hooks     # once per clone: the structure check before a commit that it judges
 node tools/repo-status.mjs                    # the checkout, pointer, tags, pull requests and pipeline of every sub-repository
 node tools/structure-check.mjs                # the structure check
+node tools/structure-check.mjs --checked-out <dir>...   # the same, judging the commit checked out in <dir> instead of its staged pointer
 node --test tools/structure-check.test.mjs    # the tests of the structure check
 node --test --test-name-pattern='<pattern>' tools/structure-check.test.mjs   # only the tests whose name matches
 node tools/doc-check.mjs <file>...            # the checks of Markdown documents
@@ -63,10 +64,6 @@ The structure check enforces the 12 statements under "Structure check" in the st
 ### Shell conventions
 
 The Bash tool runs zsh. Quote every glob, or start the command with `setopt nullglob`, because an unmatched glob aborts the command. Avoid zsh-only expansions such as `${(f)…}` and glob qualifiers such as `*(N/)`, which the safety check rejects or zsh refuses: run a loop under `bash -c '…'` or pipe a list into `while read -r`. Do not nest heredocs. Write multi-line content with the Write tool, then run it as one plain command. Do not chain unrelated commands with `&&` or `;` in one call, because a hook or the classifier that refuses one part refuses the whole call. Never read a `.env` file or print a process's environment, because they hold secrets. The hook `.claude/hooks/deny-env-read.sh`, registered in `.claude/settings.json`, refuses a command that names a `.env` file, a bare `env`, `printenv`, `/proc/*/environ`, `docker inspect` without `--format`, `docker compose config` and an `exec … env`. It matches the text of the whole command, so a comment or a `grep` pattern that names a `.env` file is refused too. Without `jq` it refuses every command.
-
-### Go code
-
-Go walks a map in random order. Sort the keys before a map's contents reach output, a test expectation, a generated file or anything else compared byte for byte.
 
 ## Architecture
 
