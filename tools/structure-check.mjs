@@ -1,5 +1,8 @@
 // Checks the statements under "Structure check" in docs/LAYOUT.md.
 // Run it from anywhere, with the submodules checked out: node tools/structure-check.mjs
+// It judges the submodule pointers of the index, as the pre-commit hook does. To judge a moved
+// pointer before it is staged, name its directory: --checked-out <dir>... takes the commit checked
+// out in each, as "git add <dir>" would stage it.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -470,6 +473,21 @@ export function checkStructure(root, { trackedFiles, pointers, tagCommit, hasFil
   return { failures, pending };
 }
 
+// A directory named on the command line, without the slash that a shell's completion leaves.
+const withoutTrailingSlash = (name) => name.replace(/\/+$/, '');
+
+// The pointers of the index, except that each directory of dirs takes the commit that headOf gives
+// for it, the one checked out there. A directory without a pointer is refused, so that a mistyped
+// path cannot pass unnoticed.
+export function withCheckedOut(pointers, dirs, headOf) {
+  const result = { ...pointers };
+  for (const dir of dirs.map(withoutTrailingSlash)) {
+    if (!(dir in pointers)) throw new Error(`${dir} has no submodule pointer in the index`);
+    result[dir] = headOf(dir);
+  }
+  return result;
+}
+
 function git(root, ...args) {
   const output = execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   return output.split('\n').filter(Boolean);
@@ -506,14 +524,32 @@ function hasFileIn(root, dir, commit, file) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const [option, ...checkedOut] = process.argv.slice(2);
+  if (option !== undefined && (option !== '--checked-out' || checkedOut.length === 0)) {
+    console.error('usage: node tools/structure-check.mjs [--checked-out <dir>...]');
+    process.exit(2);
+  }
   const staged = git(root, 'ls-files', '--stage', '--', ...DEPLOYABLE_PARENTS, CONTRACTS, LIBRARY_DIR);
   const gitlinks = staged.map((line) => line.match(/^160000 ([0-9a-f]+) \d\t(.+)$/)).filter(Boolean);
   // The project directories that hold committed files of the parent repository itself.
   const inProject = new RegExp(`^(?!160000 )\\d+ [0-9a-f]+ \\d\\t((?:${DEPLOYABLE_PARENTS.join('|')})/[^/]+|${LIBRARY_DIR})/`);
   const committed = [...new Set(staged.map((line) => line.match(inProject)?.[1]).filter(Boolean))];
+  let pointers = Object.fromEntries(gitlinks.map(([, commit, dir]) => [dir, commit]));
+  try {
+    // In a directory that is not a repository of its own, git would answer with the parent's HEAD.
+    const headOf = (dir) => {
+      if (!existsSync(path.join(root, dir, '.git'))) throw new Error(`${dir} is not checked out`);
+      return git(path.join(root, dir), 'rev-parse', 'HEAD')[0];
+    };
+    pointers = withCheckedOut(pointers, checkedOut, headOf);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(2);
+  }
+  for (const dir of checkedOut.map(withoutTrailingSlash)) console.log(`judged as checked out: ${dir} ${pointers[dir]}`);
   const { failures, pending } = checkStructure(root, {
     trackedFiles: git(root, 'ls-files', '--', ...NEVER_TRACKED.map((name) => `:(glob)**/${name}`)),
-    pointers: Object.fromEntries(gitlinks.map(([, commit, dir]) => [dir, commit])),
+    pointers,
     tagCommit: (dir, tag) => tagCommitIn(root, dir, tag),
     hasFileAt: (dir, commit, file) => hasFileIn(root, dir, commit, file),
     committed,

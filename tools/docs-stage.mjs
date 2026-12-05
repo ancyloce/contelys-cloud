@@ -9,7 +9,10 @@
 //   node tools/docs-stage.mjs import <stage> <project> <worktree> <commit>
 //                                                      stages the files that a worktree of the
 //                                                      project's sub-repository changed or added since
-//                                                      <commit>, each with its base from <commit>
+//                                                      <commit>, each with its base from <commit>. Run
+//                                                      it again into the same stage after more edits:
+//                                                      apply then checks each file against what the
+//                                                      last apply copied
 //   node tools/docs-stage.mjs status <stage>           what is edited, and what the checkout holds
 //   node tools/docs-stage.mjs check <stage>            the document check of every edited Markdown file
 //   node tools/docs-stage.mjs diff <stage>             the unified diff of the edits, for a review

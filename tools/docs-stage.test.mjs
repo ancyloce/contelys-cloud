@@ -122,7 +122,9 @@ test('only the copied documents reach the backup, and a code file never does', (
   assert.equal(existsSync(path.join(backup, 'platform/edge/main.go')), false);
 });
 
-test('import takes the base from the commit, and a file new in the worktree has none', () => {
+// A repository of Edge in the scratch directory, standing in for a worktree, with main.go committed.
+// Returns the worktree and the commit.
+function edgeWorktree() {
   const worktree = path.join(scratch, 'edge');
   const git = (...args) =>
     execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'user.name=test', '-c', 'user.email=test@example.com', '-C', worktree, ...args], { encoding: 'utf8' });
@@ -130,7 +132,11 @@ test('import takes the base from the commit, and a file new in the worktree has 
   git('init', '--quiet');
   git('add', 'main.go');
   git('commit', '--quiet', '--message', 'base');
-  const commit = git('rev-parse', 'HEAD').trim();
+  return { worktree, commit: git('rev-parse', 'HEAD').trim() };
+}
+
+test('import takes the base from the commit, and a file new in the worktree has none', () => {
+  const { worktree, commit } = edgeWorktree();
   write(worktree, 'main.go', 'package main\n\nfunc main() {}\n');
   write(worktree, 'websocket.go', 'package main\n');
   const imported = run('import', stage, 'platform/edge', worktree, commit);
@@ -141,4 +147,21 @@ test('import takes the base from the commit, and a file new in the worktree has 
   assert.equal(result.code, 0, result.out);
   assert.equal(read(root, 'platform/edge/main.go'), 'package main\n\nfunc main() {}\n');
   assert.equal(read(root, 'platform/edge/websocket.go'), 'package main\n');
+});
+
+test('a second import into the same stage carries the next round, checked against the first copy', () => {
+  const { worktree, commit } = edgeWorktree();
+  write(worktree, 'main.go', 'package main\n\n// Two.\n');
+  run('import', stage, 'platform/edge', worktree, commit);
+  assert.equal(run('apply', stage).code, 0);
+  write(worktree, 'main.go', 'package main\n\n// Three.\n');
+  run('import', stage, 'platform/edge', worktree, commit);
+  const second = run('apply', stage);
+  assert.equal(second.code, 0, second.out + second.err);
+  assert.equal(read(root, 'platform/edge/main.go'), 'package main\n\n// Three.\n');
+  write(root, 'platform/edge/main.go', 'package main\n\n// A peer.\n');
+  write(worktree, 'main.go', 'package main\n\n// Four.\n');
+  run('import', stage, 'platform/edge', worktree, commit);
+  assert.equal(run('apply', stage).code, 1);
+  assert.equal(read(root, 'platform/edge/main.go'), 'package main\n\n// A peer.\n');
 });

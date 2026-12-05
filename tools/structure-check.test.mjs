@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { checkStructure } from './structure-check.mjs';
+import { checkStructure, withCheckedOut } from './structure-check.mjs';
 
 const STANDARD = `# Repository layout standard
 
@@ -436,4 +436,14 @@ test('9: a sandbox entry without a directory, or no sandboxes mapping, fails', (
   assert.deepEqual(check(t, { 'version-manifest.yaml': missing }), [
     '9. the line of workers in version-manifest.yaml has no sandboxes mapping',
   ]);
+});
+
+test('--checked-out: a named directory takes the commit checked out in it, the others keep the index', () => {
+  const staged = { 'platform/edge': 'aaa111', contracts: 'ccc333' };
+  const headOf = (dir) => ({ 'platform/edge': 'bbb222', contracts: 'ddd444' })[dir];
+  assert.deepEqual(withCheckedOut(staged, ['platform/edge/'], headOf), { 'platform/edge': 'bbb222', contracts: 'ccc333' });
+  assert.deepEqual(staged, { 'platform/edge': 'aaa111', contracts: 'ccc333' });
+  assert.throws(() => withCheckedOut(staged, ['platform/egde'], headOf), {
+    message: 'platform/egde has no submodule pointer in the index',
+  });
 });
