@@ -287,11 +287,10 @@ render() {
   # Edge's own certificate, for the name edge, serves its internal listener.
   issue "$STATE/secrets" edge edge
   cp "$CA/ca.crt" "$STATE/secrets/ca.crt"
-  # The password of Edge's user at Valkey, created once, when the instances file lists Valkey, in
-  # which Edge counts its shared limits (Edge detailed design, section 05).
-  if grep -q '^valkey:' /etc/contelys/instances.yaml; then
-    (umask 077 && once "$STATE/secrets/valkey.password" openssl rand -hex 32)
-  fi
+  # The password of Edge's user at Valkey, created once. Every installation has Valkey (ADR 0011),
+  # in which Edge counts its shared limits, and Edge refuses an instances file without it (Edge
+  # detailed design, section 05).
+  (umask 077 && once "$STATE/secrets/valkey.password" openssl rand -hex 32)
   # The route fragments of the deployables that the installation runs: those whose image the manifest
   # pins, which Edge refuses without instances, and those that the instances file lists. The set
   # carries the fragment of every deployable, also of one that has no version yet.
