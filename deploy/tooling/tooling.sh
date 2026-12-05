@@ -302,10 +302,22 @@ render() {
       cp -R "$dir" "$fragments/$slug"
     fi
   done
-  edge render --instances /etc/contelys/instances.yaml --installation /etc/contelys/installation.yaml \
+  # Edge takes every instance but its own at an IP address (Edge detailed design, section 03), so the
+  # profile's name for the host gateway, host.docker.internal, becomes the address at which Edge's
+  # container reaches the gateway, which this service resolves through the same host-gateway entry.
+  # A file without the name passes unchanged.
+  instances=$(mktemp)
+  if grep -q 'address: host\.docker\.internal,' /etc/contelys/instances.yaml; then
+    gateway=$(getent ahostsv4 host.docker.internal | awk 'NR == 1 { print $1 }')
+    [ -n "$gateway" ] || fail "render: host.docker.internal resolves to no address"
+    sed "s/address: host\.docker\.internal,/address: $gateway,/" /etc/contelys/instances.yaml > "$instances"
+  else
+    cp /etc/contelys/instances.yaml "$instances"
+  fi
+  edge render --instances "$instances" --installation /etc/contelys/installation.yaml \
     --fragments "$fragments" --contracts "$SET/contracts" --secrets "$STATE/secrets" --revision "$COMMIT" \
     --image "$EDGE_IMAGE" --out "$STATE/rendered"
-  rm -rf "$fragments"
+  rm -rf "$fragments" "$instances"
 }
 
 # confirm reads the fixed-response route of the profile's one Edge instance, named edge in the

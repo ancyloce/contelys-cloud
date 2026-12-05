@@ -1,8 +1,10 @@
 # The instances file of the single-VM evaluation profile (ADR 0058). Edge's instance is named after
 # its service, and every other service of the profile is reached at host.docker.internal, on the port
-# that it publishes on the Docker host's gateway address. Edge verifies each one's certificate for the
-# name of its slug (ADR 0039). `tooling compose` keeps an entry marked with a Compose profile only
-# when that profile is switched on, which it is once the version manifest pins the deployable's image.
+# that it publishes on the Docker host's gateway address. Edge takes those instances at an IP address
+# alone, so `tooling render` writes the gateway's address in the place of the name. Edge verifies
+# each one's certificate for the name of its slug (ADR 0039). `tooling compose` keeps an entry marked
+# with a Compose profile only when that profile is switched on, which it is once the version manifest
+# pins the deployable's image.
 edge:
   - {address: edge, port: 9444, weight: 1}
 valkey:

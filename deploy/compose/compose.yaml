@@ -38,6 +38,10 @@ services:
     # which gives it control of the host, and the host's network, and it exits after each run.
     group_add: ["${DOCKER_GID}"]
     network_mode: host
+    # The address of the host gateway, which Edge's container reaches the profile's services at and
+    # which the rendering writes into the instances file in the place of the name.
+    extra_hosts:
+      - host.docker.internal:host-gateway
     environment:
       EDGE_IMAGE: ${EDGE_IMAGE}
     volumes:
