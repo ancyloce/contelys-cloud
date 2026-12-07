@@ -4,7 +4,9 @@
 # creates. The groups are named by the slug of what runs on their hosts, or by the name of the product in
 # the version manifest. Every host names internal_address, the IPv4 address at which the other hosts
 # reach it, which the network rules admit. The playbooks do not install PostgreSQL and Kafka yet:
-# postgres_address and kafka_brokers in group_vars/all name them as the deployables reach them.
+# postgres_address and kafka_brokers in group_vars/all name them as the deployables reach them. Nor do
+# they install Valkey yet: the group valkey names its hosts, one instance with Sentinel on each, and
+# the proxy beside each Edge instance follows its primary among them (ADR 0070).
 all:
   hosts:
     vm-1:
@@ -50,6 +52,11 @@ all:
         vm-2: {}
     monitoring:
       hosts:
+        vm-3: {}
+    valkey:
+      hosts:
+        vm-1: {}
+        vm-2: {}
         vm-3: {}
     postgres:
       hosts:
