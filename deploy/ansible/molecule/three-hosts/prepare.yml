@@ -1,0 +1,36 @@
+# What the roles of deploy/ansible expect of a host (site.yaml): Docker, nftables, and Python with
+# requests. Docker hands every container the bed's DNS server, at the gateway, as an installation's
+# internal DNS would be. The bed's parts on the workstation come first, since the hosts resolve
+# through its DNS server.
+- name: The bed's parts on the workstation
+  ansible.builtin.import_playbook: workstation.yml
+
+- name: The hosts of the bed
+  hosts: bed
+  become: true
+  gather_facts: false
+  tasks:
+    - name: cloud-init has finished the first boot
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+
+    - name: Docker, nftables and Python's requests
+      ansible.builtin.apt:
+        name: [docker.io, nftables, python3-requests]
+        update_cache: true
+        lock_timeout: 300
+
+    - name: Docker's containers resolve through the bed's DNS server
+      ansible.builtin.copy:
+        dest: /etc/docker/daemon.json
+        content: "{{ {'dns': [bed_gateway]} | to_nice_json }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+      register: prepare_daemon
+
+    - name: Docker reads it
+      ansible.builtin.systemd_service:
+        name: docker
+        state: restarted
+      when: prepare_daemon.changed

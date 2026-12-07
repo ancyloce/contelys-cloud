@@ -1,0 +1,13 @@
+# Written by the bed (deploy/ansible/molecule/three-hosts): the VM's fixed address on the bed's
+# network, whose gateway routes to the internet and runs the bed's DNS server.
+version: 2
+ethernets:
+  bed0:
+    match:
+      macaddress: "{{ platform.mac }}"
+    set-name: bed0
+    addresses: [{{ platform.address }}/24]
+    routes:
+      - {to: default, via: {{ bed_gateway }}}
+    nameservers:
+      addresses: [{{ bed_gateway }}]

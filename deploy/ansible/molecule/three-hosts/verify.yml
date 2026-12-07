@@ -1,0 +1,109 @@
+# Checks what Edge's ticket 21 requires of the bed: a request through the balancer reaches the stub on
+# each host with the client's address in the PROXY protocol header, the network rules let only the
+# balancer reach the external listener, the internal name resolves to every host, and stopping the
+# Valkey primary makes Sentinel promote a replica.
+- name: Through the balancer, the network rules and the internal name, from each host
+  hosts: bed
+  gather_facts: false
+  become: true
+  serial: 1
+  tasks:
+    - name: Six requests to the balancer's address on the bed's network
+      ansible.builtin.command:
+        argv: [curl, --silent, --show-error, --max-time, "5", --cacert, "{{ bed_dir }}/tls/ca.crt",
+               --resolve, "{{ application_hostname }}:443:{{ bed_gateway }}", "https://{{ application_hostname }}/"]
+      loop: "{{ range(6) | list }}"
+      register: verify_answers
+      changed_when: false
+
+    - name: Each host answered, and each saw this host's address, not the balancer's
+      ansible.builtin.assert:
+        that:
+          - verify_answers.results | map(attribute='stdout') | map('regex_replace', '^host=| client=.*$', '') | unique | sort == groups['bed'] | sort
+          - verify_answers.results | map(attribute='stdout') | map('regex_replace', '^.* client=', '') | unique == [internal_address]
+        fail_msg: "{{ verify_answers.results | map(attribute='stdout') | list }}"
+
+    # The rules drop the connection, so it times out rather than being refused.
+    - name: A connection to another host's external listener
+      ansible.builtin.command:
+        argv: [timeout, "3", bash, -c, "</dev/tcp/{{ hostvars[other].internal_address }}/{{ bed_external_port }}"]
+      vars:
+        other: "{{ groups['bed'] | difference([inventory_hostname]) | first }}"
+      register: verify_direct
+      changed_when: false
+      failed_when: verify_direct.rc != 124
+
+    - name: The internal name, as a container on Edge's network resolves it
+      ansible.builtin.command:
+        argv: [docker, run, --rm, --network, edge, --entrypoint, nslookup,
+               "{{ bed_stub_image }}", edge]
+      register: verify_name
+      changed_when: false
+
+    - name: It resolves to every host
+      ansible.builtin.assert:
+        that:
+          - verify_name.stdout | regex_findall('Address:\s+(10\.\S+)') | unique | sort
+            == groups['bed'] | map('extract', hostvars, 'internal_address') | sort
+        fail_msg: "{{ verify_name.stdout }}"
+
+- name: Sentinel promotes a replica when the primary stops
+  hosts: bed[0]
+  gather_facts: false
+  become: true
+  vars:
+    sentinel: [docker, exec, valkey-sentinel, valkey-cli, --tls, --cacert, /etc/bed/tls/ca.crt, -p, "{{ bed_sentinel_port }}"]
+    password: "{{ lookup('ansible.builtin.file', bed_state ~ '/valkey-edge.password') }}"
+    replication: [docker, exec, valkey, valkey-cli, --tls, --cacert, /etc/bed/tls/ca.crt, -p, "{{ bed_valkey_port }}",
+                  --user, edge, --pass, "{{ password }}", --no-auth-warning, info, replication]
+    # Each bed host, by its address.
+    host_of: "{{ dict(groups['bed'] | map('extract', hostvars, 'internal_address') | zip(groups['bed'])) }}"
+  tasks:
+    - name: The primary, as Sentinel knows it
+      ansible.builtin.command:
+        argv: "{{ sentinel + ['sentinel', 'get-master-addr-by-name', 'contelys'] }}"
+      register: verify_primary
+      changed_when: false
+
+    - name: The host of the primary
+      ansible.builtin.set_fact:
+        verify_old: "{{ host_of[verify_primary.stdout_lines[0]] }}"
+
+    - name: The primary stops
+      ansible.builtin.command:
+        argv: [docker, stop, valkey]
+      delegate_to: "{{ verify_old }}"
+      changed_when: true
+
+    - name: Sentinel names another primary
+      ansible.builtin.command:
+        argv: "{{ sentinel + ['sentinel', 'get-master-addr-by-name', 'contelys'] }}"
+      register: verify_new
+      changed_when: false
+      until: verify_new.stdout_lines[0] != hostvars[verify_old].internal_address
+      retries: 30
+      delay: 2
+
+    - name: The promoted replica is a primary
+      ansible.builtin.command:
+        argv: "{{ replication }}"
+      delegate_to: "{{ host_of[verify_new.stdout_lines[0]] }}"
+      register: verify_promoted
+      changed_when: false
+      failed_when: "'role:master' not in verify_promoted.stdout"
+
+    - name: The old primary starts again
+      ansible.builtin.command:
+        argv: [docker, start, valkey]
+      delegate_to: "{{ verify_old }}"
+      changed_when: true
+
+    - name: Sentinel makes it a replica of the new primary
+      ansible.builtin.command:
+        argv: "{{ replication }}"
+      delegate_to: "{{ verify_old }}"
+      register: verify_rejoined
+      changed_when: false
+      until: "'role:slave' in verify_rejoined.stdout and ('master_host:' ~ verify_new.stdout_lines[0]) in verify_rejoined.stdout"
+      retries: 30
+      delay: 2

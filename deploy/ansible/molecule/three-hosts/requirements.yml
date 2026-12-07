@@ -1,0 +1,5 @@
+# The collections that the bed's playbooks call, at their exact versions: those of the roles
+# (deploy/ansible/requirements.yml). Molecule installs them before it creates the bed.
+collections:
+  - name: community.docker
+    version: 5.4.1

@@ -1,0 +1,45 @@
+# Removes the bed's VMs and their disks. The image stays in libvirt's directory, for the next bed.
+- name: The bed's VMs
+  hosts: localhost
+  gather_facts: false
+  vars:
+    disks: /var/lib/libvirt/images
+  tasks:
+    - name: The VMs that libvirt knows
+      ansible.builtin.command:
+        argv: [virsh, --connect, qemu:///system, list, --all, --name]
+      register: destroy_known
+      changed_when: false
+
+    - name: Each VM stops
+      ansible.builtin.command:
+        argv: [virsh, --connect, qemu:///system, destroy, "contelys-bed-{{ item.name }}"]
+      register: destroy_stopped
+      changed_when: destroy_stopped.rc == 0
+      failed_when: destroy_stopped.rc != 0 and 'domain is not running' not in destroy_stopped.stderr
+      when: ('contelys-bed-' ~ item.name) in destroy_known.stdout_lines
+      loop: "{{ molecule_yml.platforms }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: libvirt forgets each VM
+      ansible.builtin.command:
+        argv: [virsh, --connect, qemu:///system, undefine, --nvram, "contelys-bed-{{ item.name }}"]
+      when: ('contelys-bed-' ~ item.name) in destroy_known.stdout_lines
+      loop: "{{ molecule_yml.platforms }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Each VM's disk
+      ansible.builtin.file:
+        path: "{{ disks }}/contelys-bed-{{ item.name }}.qcow2"
+        state: absent
+      loop: "{{ molecule_yml.platforms }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Molecule's record of the VMs
+      ansible.builtin.copy:
+        dest: "{{ molecule_instance_config }}"
+        content: "[]\n"
+        mode: "0600"

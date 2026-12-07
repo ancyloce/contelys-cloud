@@ -1,0 +1,17 @@
+# Written once by the bed (deploy/ansible/molecule/three-hosts); Sentinel rewrites it with what it
+# learns. Sentinel on {{ inventory_hostname }} watches the primary named contelys over TLS, and two of
+# the three Sentinels must agree that it is down before one of them promotes a replica.
+port 0
+tls-port {{ bed_sentinel_port }}
+tls-cert-file /etc/bed/tls/valkey.crt
+tls-key-file /etc/bed/tls/valkey.key
+tls-ca-cert-file /etc/bed/tls/ca.crt
+tls-auth-clients optional
+tls-replication yes
+sentinel announce-ip {{ internal_address }}
+sentinel monitor contelys {{ hostvars[groups['valkey'][0]].internal_address }} {{ bed_valkey_port }} 2
+sentinel auth-user contelys sentinel
+sentinel auth-pass contelys {{ bed_passwords.sentinel }}
+sentinel down-after-milliseconds contelys 5000
+sentinel failover-timeout contelys 60000
+sentinel parallel-syncs contelys 1

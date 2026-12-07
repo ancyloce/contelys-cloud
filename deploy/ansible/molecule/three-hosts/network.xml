@@ -1,0 +1,11 @@
+<!-- The bed's network (bed.sh up defines it before Molecule creates the VMs, and bed.sh down removes
+     it). libvirt runs neither DHCP nor DNS on it, so that the bed's CoreDNS answers at the gateway's
+     address, which the hosts' Docker hands to every container. The VMs reach the internet through the
+     gateway, to pull their images. -->
+<network>
+  <name>contelys-bed</name>
+  <bridge name="virbr-ctbed" stp="on" delay="0"/>
+  <forward mode="nat"/>
+  <dns enable="no"/>
+  <ip address="10.20.0.1" netmask="255.255.255.0"/>
+</network>

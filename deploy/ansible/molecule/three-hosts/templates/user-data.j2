@@ -1,0 +1,13 @@
+#cloud-config
+# Written by the bed (deploy/ansible/molecule/three-hosts): the user that Molecule connects as, with
+# the bed's SSH key, and no password anywhere.
+hostname: {{ platform.name }}
+users:
+  - name: contelys
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys:
+      - {{ public_key }}
+ssh_pwauth: false

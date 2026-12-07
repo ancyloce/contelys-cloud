@@ -1,0 +1,5 @@
+# Written by the bed (deploy/ansible/molecule/three-hosts): the addresses of the internal name edge,
+# one line for each Edge host, which bed.sh drain removes and bed.sh ready restores.
+{% for host in groups['bed'] %}
+{{ hostvars[host].internal_address }} edge # {{ host }}
+{% endfor %}

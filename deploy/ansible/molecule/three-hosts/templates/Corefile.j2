@@ -1,0 +1,14 @@
+# Written by the bed (deploy/ansible/molecule/three-hosts): the test DNS server at the bed network's
+# gateway. It answers the internal name edge with the address of every Edge host that edge.hosts
+# lists, with a lifetime of bed_dns_ttl seconds, and rereads that file every second, so that bed.sh drain takes an
+# instance out of the name. It passes every other name to the workstation's resolver.
+.:53 {
+  bind {{ bed_gateway }}
+  hosts /etc/coredns/edge.hosts {
+    ttl {{ bed_dns_ttl }}
+    reload 1s
+    fallthrough
+  }
+  forward . /etc/resolv.conf
+  errors
+}

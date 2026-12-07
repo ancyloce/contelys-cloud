@@ -10,6 +10,7 @@
 !deploy/compose/smtp.yaml
 !deploy/compose/postgres-roles.sh
 !deploy/ansible
+deploy/ansible/molecule
 !deploy/tooling/tooling.sh
 !platform/edge/go.mod
 !platform/edge/go.sum
