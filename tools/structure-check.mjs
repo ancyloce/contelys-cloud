@@ -493,13 +493,22 @@ function git(root, ...args) {
   return output.split('\n').filter(Boolean);
 }
 
+// The environment of a git command in a sub-repository: this process's, without the variables that
+// name a repository, as "git rev-parse --local-env-vars" lists them. Git sets them for a hook, and in a
+// linked worktree GIT_DIR is an absolute path, with which the command would read the parent repository.
+function subRepositoryEnv() {
+  const local = new Set(execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).split('\n'));
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !local.has(name)));
+}
+
 // The commit that a tag names in the repository mounted at a directory. A directory that is
 // not a repository of its own gives null, so that the parent repository's tags never answer.
-function tagCommitIn(root, dir, tag) {
+export function tagCommitIn(root, dir, tag) {
   if (!existsSync(path.join(root, dir, '.git'))) return null;
   try {
     const args = ['rev-parse', '--quiet', '--verify', `refs/tags/${tag}^{commit}`];
-    return execFileSync('git', args, { cwd: path.join(root, dir), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const options = { cwd: path.join(root, dir), env: subRepositoryEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
+    return execFileSync('git', args, options).trim();
   } catch {
     return null;
   }
@@ -507,12 +516,13 @@ function tagCommitIn(root, dir, tag) {
 
 // Whether a commit of the repository mounted at a directory holds a file, or null when the
 // repository lacks the commit or the directory is not a repository of its own.
-function hasFileIn(root, dir, commit, file) {
+export function hasFileIn(root, dir, commit, file) {
   const cwd = path.join(root, dir);
   if (!existsSync(path.join(cwd, '.git'))) return null;
+  const env = subRepositoryEnv();
   const exists = (object) => {
     try {
-      execFileSync('git', ['cat-file', '-e', object], { cwd, stdio: 'ignore' });
+      execFileSync('git', ['cat-file', '-e', object], { cwd, env, stdio: 'ignore' });
       return true;
     } catch {
       return false;
@@ -539,7 +549,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     // In a directory that is not a repository of its own, git would answer with the parent's HEAD.
     const headOf = (dir) => {
       if (!existsSync(path.join(root, dir, '.git'))) throw new Error(`${dir} is not checked out`);
-      return git(path.join(root, dir), 'rev-parse', 'HEAD')[0];
+      const options = { cwd: path.join(root, dir), env: subRepositoryEnv(), encoding: 'utf8' };
+      return execFileSync('git', ['rev-parse', 'HEAD'], options).trim();
     };
     pointers = withCheckedOut(pointers, checkedOut, headOf);
   } catch (error) {

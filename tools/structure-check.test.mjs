@@ -1,10 +1,11 @@
 // Tests for the structure check. Run: node --test tools/structure-check.test.mjs
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { checkStructure, withCheckedOut } from './structure-check.mjs';
+import { checkStructure, hasFileIn, tagCommitIn, withCheckedOut } from './structure-check.mjs';
 
 const STANDARD = `# Repository layout standard
 
@@ -446,4 +447,38 @@ test('--checked-out: a named directory takes the commit checked out in it, the o
   assert.throws(() => withCheckedOut(staged, ['platform/egde'], headOf), {
     message: 'platform/egde has no submodule pointer in the index',
   });
+});
+
+test("7, 12: a sub-repository is read on its own when Git's variables of a hook name the parent", (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'structure-check-hook-'));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const sub = path.join(parent, 'platform/edge');
+  mkdirSync(sub, { recursive: true });
+  const run = (cwd, ...args) =>
+    execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], {
+      cwd,
+      encoding: 'utf8',
+    }).trim();
+  run(parent, 'init', '--quiet');
+  run(sub, 'init', '--quiet');
+  writeFileSync(path.join(sub, 'Dockerfile'), 'FROM scratch\n');
+  run(sub, 'add', 'Dockerfile');
+  run(sub, 'commit', '--quiet', '-m', 'first');
+  run(sub, 'tag', 'v1.0.0');
+  const commit = run(sub, 'rev-parse', 'HEAD');
+
+  // As Git sets them for a hook in a linked worktree, where GIT_DIR is an absolute path.
+  const saved = { GIT_DIR: process.env.GIT_DIR, GIT_INDEX_FILE: process.env.GIT_INDEX_FILE };
+  t.after(() => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  process.env.GIT_DIR = path.join(parent, '.git');
+  process.env.GIT_INDEX_FILE = path.join(parent, '.git/index');
+
+  assert.equal(tagCommitIn(parent, 'platform/edge', 'v1.0.0'), commit);
+  assert.equal(hasFileIn(parent, 'platform/edge', commit, 'Dockerfile'), true);
+  assert.equal(hasFileIn(parent, 'platform/edge', commit, 'go.mod'), false);
 });
