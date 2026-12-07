@@ -1,0 +1,85 @@
+# Edge's three-host test bed (Edge's ticket 21): three VMs under libvirt, each running a stub of
+# Edge's external listener and one Valkey instance with its Sentinel, behind a test load balancer and
+# a test DNS server that run on the workstation. bed.sh drives it; its header lists the commands.
+#
+# The workstation needs KVM, libvirt with virt-install, Docker, and Molecule with ansible-core (X17
+# of Edge's plan). The bed is deployment code of the parent repository, not one of Edge's test seams:
+# Edge ADR 0002, which lists the images that Edge's scenarios start, does not govern it, and the tooling
+# image leaves it out.
+dependency:
+  name: galaxy
+  options:
+    requirements-file: requirements.yml
+
+# Molecule's own driver, with the bed's create.yml and destroy.yml: virt-install boots each VM from
+# Ubuntu's cloud image, and cloud-init gives it its fixed address. No DHCP server runs, since WSL's
+# mirrored networking keeps port 67 for Windows.
+driver:
+  name: default
+  options:
+    managed: true
+
+platforms:
+  - {name: edge-1, address: 10.20.0.11, mac: "52:54:00:20:00:11", memory: 2048, cpus: 2, groups: [bed, edge, valkey]}
+  - {name: edge-2, address: 10.20.0.12, mac: "52:54:00:20:00:12", memory: 2048, cpus: 2, groups: [bed, edge, valkey]}
+  - {name: edge-3, address: 10.20.0.13, mac: "52:54:00:20:00:13", memory: 2048, cpus: 2, groups: [bed, edge, valkey]}
+
+provisioner:
+  name: ansible
+  # The shipped roles, which the bed's plays call.
+  env:
+    ANSIBLE_ROLES_PATH: ${MOLECULE_PROJECT_DIRECTORY}/roles
+  config_options:
+    defaults:
+      interpreter_python: auto_silent
+  inventory:
+    group_vars:
+      all:
+        # The roles' checks of the tooling image: the bed renders nothing from one yet.
+        contelys_revision: bed
+        contelys_registry: docker.io
+        contelys_tooling_image: none
+        application_hostname: app.contelys.test
+        authentication_hostname: auth.contelys.test
+        # The workstation's files of the bed: its certificate authority, the passwords, and the
+        # configurations of the balancer and of the DNS server.
+        bed_state: "{{ lookup('ansible.builtin.env', 'BED_STATE') }}"
+        bed_gateway: 10.20.0.1
+        # Each host's files of the bed, beside the installation's.
+        bed_dir: /etc/contelys/bed
+        # The external listener's port, which the stubs publish as Edge will.
+        bed_external_port: 9443
+        bed_valkey_port: 6379
+        bed_sentinel_port: 26379
+        # The stub of Edge's external listener, whose image also runs the bed's DNS lookups.
+        bed_stub_image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+        # The lifetime of the internal name's answers, in seconds. The DNS server rereads its hosts
+        # file every second, so a drained instance leaves every cache within bed_dns_ttl + 1 s.
+        bed_dns_ttl: 5
+        # The network rules, written by the shipped role firewall: only the balancer reaches the
+        # external listener, and only the bed's hosts reach Valkey and Sentinel. A value of
+        # contelys_bridges replaces the role's whole default, so it names edge again.
+        contelys_bridges:
+          edge: ct-edge
+          valkey: ct-valkey
+          balancer: ct-balancer
+        firewall_ports:
+          - {group: edge, port: "{{ bed_external_port }}", clients: [balancer]}
+          - {group: valkey, port: "{{ bed_valkey_port }}", clients: [edge, valkey]}
+          - {group: valkey, port: "{{ bed_sentinel_port }}", clients: [edge, valkey]}
+      # Each VM's address on the bed's network, which its platform names and Molecule's inventory
+      # holds as ansible_host.
+      bed:
+        internal_address: "{{ ansible_host }}"
+    # The balancer, at the bed network's gateway, which the network rules admit. No play runs on it.
+    hosts:
+      all:
+        children:
+          balancer:
+            hosts:
+              balancer:
+                ansible_connection: local
+                internal_address: "{{ bed_gateway }}"
+
+verifier:
+  name: ansible

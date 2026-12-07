@@ -1,0 +1,18 @@
+# Written by the bed (deploy/ansible/molecule/three-hosts): a stub of Edge's external listener on
+# {{ inventory_hostname }}. Every connection starts with a PROXY protocol header, as the balancer
+# sends it, then TLS with the certificate of the public hostnames. The answer names the host and the
+# client address of the header.
+worker_processes 1;
+events {}
+http {
+  access_log /dev/stdout;
+  server {
+    listen {{ bed_external_port }} ssl proxy_protocol;
+    ssl_certificate /etc/bed/tls/stub.crt;
+    ssl_certificate_key /etc/bed/tls/stub.key;
+    location / {
+      default_type text/plain;
+      return 200 "host={{ inventory_hostname }} client=$proxy_protocol_addr\n";
+    }
+  }
+}

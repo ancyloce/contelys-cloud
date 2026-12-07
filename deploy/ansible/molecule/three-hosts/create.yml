@@ -1,0 +1,108 @@
+# Creates the bed's VMs under libvirt on the bed's network, which bed.sh defines first. Each boots from
+# Ubuntu's cloud image, at the release and checksum below, on a disk of its own that keeps only its
+# changes. The image and the disks lie in libvirt's directory, where QEMU's own user reads them.
+# cloud-init gives each VM its fixed address, the bed's DNS server and a user that holds the bed's SSH
+# key. Molecule connects with that key.
+- name: The bed's VMs
+  hosts: localhost
+  gather_facts: false
+  vars:
+    image: contelys-bed-ubuntu-24.04-server-cloudimg-amd64-20261017.img
+    image_url: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+    image_checksum: sha256:04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
+    disks: /var/lib/libvirt/images
+    key: "{{ bed_state }}/ssh/id_ed25519"
+  tasks:
+    - name: The directories of the bed's key and seeds
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop: ["{{ bed_state }}/ssh", "{{ bed_state }}/cloud-init"]
+
+    - name: The cloud image
+      ansible.builtin.get_url:
+        url: "{{ image_url }}"
+        dest: "{{ disks }}/{{ image }}"
+        checksum: "{{ image_checksum }}"
+        mode: "0644"
+
+    - name: The bed's SSH key
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, contelys-bed, -f, "{{ key }}"]
+        creates: "{{ key }}"
+
+    - name: Each VM's disk, on top of the image
+      ansible.builtin.command:
+        argv: [qemu-img, create, -q, -f, qcow2, -F, qcow2, -b, "{{ disks }}/{{ image }}",
+               "{{ disks }}/contelys-bed-{{ item.name }}.qcow2", 20G]
+        creates: "{{ disks }}/contelys-bed-{{ item.name }}.qcow2"
+      loop: "{{ molecule_yml.platforms }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Each VM's cloud-init seed
+      ansible.builtin.template:
+        src: "{{ seed[1] }}.j2"
+        dest: "{{ bed_state }}/cloud-init/{{ seed[0].name }}-{{ seed[1] }}"
+        mode: "0600"
+      vars:
+        platform: "{{ seed[0] }}"
+        public_key: "{{ lookup('ansible.builtin.file', key ~ '.pub') }}"
+      loop: "{{ molecule_yml.platforms | product(['user-data', 'meta-data', 'network-config']) | list }}"
+      loop_control:
+        loop_var: seed
+        label: "{{ seed[0].name }}-{{ seed[1] }}"
+
+    - name: The VMs that libvirt knows
+      ansible.builtin.command:
+        argv: [virsh, --connect, qemu:///system, list, --all, --name]
+      register: create_known
+      changed_when: false
+
+    # virt-install runs under the system's Python, which carries its GObject bindings.
+    - name: Each VM, booted from its disk with its seed
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - /usr/bin/virt-install
+          - --connect=qemu:///system
+          - --name=contelys-bed-{{ item.name }}
+          - --memory={{ item.memory }}
+          - --vcpus={{ item.cpus }}
+          - --import
+          - --disk=path={{ disks }}/contelys-bed-{{ item.name }}.qcow2,format=qcow2,bus=virtio
+          - --osinfo=detect=on,require=off
+          - --network=network=contelys-bed,model=virtio,mac={{ item.mac }}
+          - --graphics=none
+          - --noautoconsole
+          - --cloud-init=user-data={{ seed }}-user-data,meta-data={{ seed }}-meta-data,network-config={{ seed }}-network-config
+      vars:
+        seed: "{{ bed_state }}/cloud-init/{{ item.name }}"
+      when: ('contelys-bed-' ~ item.name) not in create_known.stdout_lines
+      loop: "{{ molecule_yml.platforms }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Each VM's SSH server answers
+      ansible.builtin.wait_for:
+        host: "{{ item.address }}"
+        port: 22
+        search_regex: OpenSSH
+        timeout: 300
+      loop: "{{ molecule_yml.platforms }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Molecule's record of the VMs
+      ansible.builtin.copy:
+        dest: "{{ molecule_instance_config }}"
+        mode: "0600"
+        content: |
+          {% for platform in molecule_yml.platforms %}
+          - instance: {{ platform.name }}
+            address: {{ platform.address }}
+            user: contelys
+            port: 22
+            identity_file: {{ key }}
+          {% endfor %}

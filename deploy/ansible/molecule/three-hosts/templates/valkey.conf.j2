@@ -1,0 +1,20 @@
+# Written by the bed (deploy/ansible/molecule/three-hosts): Valkey on {{ inventory_hostname }}, which
+# takes TLS connections alone, accepts a client without a certificate, and keeps nothing on disk
+# (Edge's design, section 05). The first host's instance starts as the primary and the others as its
+# replicas; Sentinel moves the primary after that.
+port 0
+tls-port {{ bed_valkey_port }}
+tls-cert-file /etc/bed/tls/valkey.crt
+tls-key-file /etc/bed/tls/valkey.key
+tls-ca-cert-file /etc/bed/tls/ca.crt
+tls-auth-clients optional
+tls-replication yes
+aclfile /etc/valkey/users.acl
+save ""
+appendonly no
+replica-announce-ip {{ internal_address }}
+masteruser replica
+masterauth {{ bed_passwords.replica }}
+{% if inventory_hostname != groups['valkey'][0] %}
+replicaof {{ hostvars[groups['valkey'][0]].internal_address }} {{ bed_valkey_port }}
+{% endif %}

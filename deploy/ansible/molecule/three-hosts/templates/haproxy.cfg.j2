@@ -1,0 +1,29 @@
+# Written by the bed (deploy/ansible/molecule/three-hosts): the test load balancer, which meets the
+# contract of Edge's design, section 08. It passes each TCP connection through without ending TLS,
+# sends the client's address in a PROXY protocol header, checks each instance's external listener with
+# a TLS handshake behind that header, and takes one instance out of service on request through its
+# runtime API on the workstation's loopback address (bed.sh drain and bed.sh ready).
+global
+  log stdout format raw local0
+  stats socket ipv4@127.0.0.1:19999 level admin
+
+defaults
+  mode tcp
+  log global
+  option tcplog
+  timeout connect 5s
+  # Above Edge's longest idle timeout, 300 s for a WebSocket (Edge's design, section 05), so that
+  # Edge, not the balancer, closes a quiet connection.
+  timeout client 6m
+  timeout server 6m
+
+frontend external
+  bind {{ bed_gateway }}:443
+  default_backend edge
+
+backend edge
+  balance roundrobin
+  default-server send-proxy-v2 check check-send-proxy check-ssl verify none inter 1s fall 2 rise 2
+{% for host in groups['bed'] %}
+  server {{ host }} {{ hostvars[host].internal_address }}:{{ bed_external_port }}
+{% endfor %}
