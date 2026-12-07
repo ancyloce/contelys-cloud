@@ -15,7 +15,7 @@
 # Compose profile's PostgreSQL, Kafka, Keycloak and Mailpit, by the images that the manifest's section
 # infrastructure pins; and the deployment of the VM profile: the playbooks and roles of deploy/ansible
 # with the collections community.docker and community.sops, sops and age for the operator's secrets,
-# the SSH client, and Identity's and Notifications' alert rules.
+# the SSH client, and Edge's, Identity's and Notifications' alert rules.
 
 # Edge's renderer, built from Edge's sub-repository (ADR 0067).
 FROM golang:1.27.0-trixie@sha256:df98008ecd2b0ecc9f0a94d1b07e3564a9c92b555369b33d9b5f60d0765b2db7 AS renderer
@@ -104,8 +104,9 @@ COPY contracts/openapi /opt/contelys/contracts
 # Keycloak server mounts (Identity ADR 0001).
 COPY contracts/access /opt/contelys/access
 COPY services/identity/realm /opt/contelys/realm
-# Identity's and Notifications' alert rules, which their roles install where the platform's Prometheus
-# loads them.
+# Edge's, Identity's and Notifications' alert rules, which their roles install where the platform's
+# Prometheus loads them. Edge's role is to install Edge's (Edge's ticket 23).
+COPY platform/edge/alerts/edge.rules.yaml /opt/contelys/alerts/edge.rules.yaml
 COPY services/identity/alerts/identity.rules.yaml /opt/contelys/alerts/identity.rules.yaml
 COPY services/notifications/alerts/notifications.rules.yaml /opt/contelys/alerts/notifications.rules.yaml
 COPY deploy/ansible /opt/contelys/deploy/ansible

@@ -17,6 +17,7 @@
 !platform/edge/internal
 !services/*/route-fragment.yaml
 !services/identity/realm
+!platform/edge/alerts/edge.rules.yaml
 !services/identity/alerts/identity.rules.yaml
 !services/notifications/alerts/notifications.rules.yaml
 !services/identity/test/scenario/ansible/requirements.txt
