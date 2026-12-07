@@ -160,6 +160,24 @@ _Avoid_: Task, command, worker event
 A kind of job that has its own queue, concurrency limit and sandbox image.
 _Avoid_: Job type, worker type
 
+### Content
+
+**Content space**:
+Content's container for one project's content, owned by one **Organization**.
+_Avoid_: Namespace, tenant, bucket
+
+**Content object**:
+A stable identity within a **Content space** that holds an ordered sequence of immutable **Content versions**.
+_Avoid_: Item, document, file
+
+**Content version**:
+An immutable, verified set of bytes belonging to a **Content object** under an identifier that is never reused.
+_Avoid_: Revision, snapshot, blob
+
+**Hold**:
+A claim placed by a **Domain** on a **Content version** that prevents garbage collection until that **Domain** releases it.
+_Avoid_: Lock, pin, retention policy
+
 ### Notifications
 
 **Notification**:
