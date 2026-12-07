@@ -6,6 +6,8 @@
 #   keycloak_database_password        notifications, which the shared PostgreSQL cluster holds
 #   notifications_database_password
 #   smtp_password                     when the SMTP server requires a sign-in
+#   edge_valkey_proxy_password        the password of the Valkey user edge-proxy, with which the proxy
+#                                     beside each Edge instance checks which Valkey is the primary
 #
 # `tooling secrets identity`, `tooling secrets keycloak` and `tooling secrets notifications` write
 # group_vars/<slug>/secrets.sops.yaml once: Identity's two signing keys, the secrets of its two clients

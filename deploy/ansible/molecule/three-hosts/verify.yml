@@ -1,7 +1,7 @@
 # Checks what Edge's ticket 21 requires of the bed: a request through the balancer reaches the stub on
 # each host with the client's address in the PROXY protocol header, the network rules let only the
 # balancer reach the external listener, the internal name resolves to every host, and stopping the
-# Valkey primary makes Sentinel promote a replica.
+# Valkey primary makes Sentinel promote a replica. Then V14 (v14.yml, Edge's ticket 22).
 - name: Through the balancer, the network rules and the internal name, from each host
   hosts: bed
   gather_facts: false
@@ -33,9 +33,11 @@
       changed_when: false
       failed_when: verify_direct.rc != 124
 
-    - name: The internal name, as a container on Edge's network resolves it
+    # From Docker's default network, as a deployable on a network of its own resolves it: on Edge's
+    # network, Docker's resolver answers the name edge with the container edge itself.
+    - name: The internal name, as another container resolves it
       ansible.builtin.command:
-        argv: [docker, run, --rm, --network, edge, --entrypoint, nslookup,
+        argv: [docker, run, --rm, --entrypoint, nslookup,
                "{{ bed_stub_image }}", edge]
       register: verify_name
       changed_when: false
@@ -43,7 +45,7 @@
     - name: It resolves to every host
       ansible.builtin.assert:
         that:
-          - verify_name.stdout | regex_findall('Address:\s+(10\.\S+)') | unique | sort
+          - verify_name.stdout | regex_findall('Name:\s+edge\s+Address:\s+(\S+)') | unique | sort
             == groups['bed'] | map('extract', hostvars, 'internal_address') | sort
         fail_msg: "{{ verify_name.stdout }}"
 
@@ -53,11 +55,6 @@
   become: true
   vars:
     sentinel: [docker, exec, valkey-sentinel, valkey-cli, --tls, --cacert, /etc/bed/tls/ca.crt, -p, "{{ bed_sentinel_port }}"]
-    password: "{{ lookup('ansible.builtin.file', bed_state ~ '/valkey-edge.password') }}"
-    replication: [docker, exec, valkey, valkey-cli, --tls, --cacert, /etc/bed/tls/ca.crt, -p, "{{ bed_valkey_port }}",
-                  --user, edge, --pass, "{{ password }}", --no-auth-warning, info, replication]
-    # Each bed host, by its address.
-    host_of: "{{ dict(groups['bed'] | map('extract', hostvars, 'internal_address') | zip(groups['bed'])) }}"
   tasks:
     - name: The primary, as Sentinel knows it
       ansible.builtin.command:
@@ -67,7 +64,7 @@
 
     - name: The host of the primary
       ansible.builtin.set_fact:
-        verify_old: "{{ host_of[verify_primary.stdout_lines[0]] }}"
+        verify_old: "{{ bed_host_of[verify_primary.stdout_lines[0]] }}"
 
     - name: The primary stops
       ansible.builtin.command:
@@ -86,8 +83,8 @@
 
     - name: The promoted replica is a primary
       ansible.builtin.command:
-        argv: "{{ replication }}"
-      delegate_to: "{{ host_of[verify_new.stdout_lines[0]] }}"
+        argv: "{{ bed_valkey_replication }}"
+      delegate_to: "{{ bed_host_of[verify_new.stdout_lines[0]] }}"
       register: verify_promoted
       changed_when: false
       failed_when: "'role:master' not in verify_promoted.stdout"
@@ -100,10 +97,13 @@
 
     - name: Sentinel makes it a replica of the new primary
       ansible.builtin.command:
-        argv: "{{ replication }}"
+        argv: "{{ bed_valkey_replication }}"
       delegate_to: "{{ verify_old }}"
       register: verify_rejoined
       changed_when: false
       until: "'role:slave' in verify_rejoined.stdout and ('master_host:' ~ verify_new.stdout_lines[0]) in verify_rejoined.stdout"
       retries: 30
       delay: 2
+
+- name: V14
+  ansible.builtin.import_playbook: v14.yml

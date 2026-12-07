@@ -1,0 +1,68 @@
+# The proxy beside each Edge instance that gives Edge's limiter one address following the Valkey primary
+# (Edge's design, section 05, and ADR 0070). HAProxy passes Edge's TLS connection through unchanged, so
+# Edge still verifies Valkey's own certificate. Its health checks run over TLS apart from that
+# connection, verify the certificate for the name valkey, log in as the user edge-proxy and keep in
+# service only the instance that reports role:master. When Sentinel promotes a replica the old primary
+# fails its check, and the proxy closes the connections to it.
+- name: The directory of the proxy's files
+  ansible.builtin.file:
+    path: "{{ edge_valkey_proxy_etc }}"
+    state: directory
+    owner: "{{ edge_valkey_proxy_uid }}"
+    group: root
+    mode: "0500"
+
+- name: The proxy's configuration
+  ansible.builtin.template:
+    src: valkey-proxy.cfg.j2
+    dest: "{{ edge_valkey_proxy_etc }}/haproxy.cfg"
+    owner: "{{ edge_valkey_proxy_uid }}"
+    group: root
+    mode: "0400"
+
+# The health checks' credential reaches the container as a file (ADR 0020), which its command reads
+# into the variable that the configuration names, as Keycloak's role reads its passwords.
+- name: The password of the proxy's Valkey user, and the root authority that Valkey's certificates chain to
+  ansible.builtin.copy:
+    dest: "{{ edge_valkey_proxy_etc }}/{{ item.name }}"
+    content: "{{ item.content }}"
+    owner: "{{ edge_valkey_proxy_uid }}"
+    group: root
+    mode: "0400"
+  loop:
+    - {name: password, content: "{{ edge_valkey_proxy_password }}"}
+    - {name: ca.crt, content: "{{ lookup('ansible.builtin.file', contelys_inventory ~ '/ca.crt') ~ '\n' }}"}
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+
+- name: The digest of what the proxy reads, whose change starts it again
+  ansible.builtin.shell: >-
+    set -o pipefail &&
+    find {{ edge_valkey_proxy_etc }} -type f | sort | xargs sha256sum | sha256sum | cut -d ' ' -f 1
+  args:
+    executable: /bin/bash
+  register: edge_valkey_proxy_inputs
+  changed_when: false
+
+- name: The proxy runs on Edge's network, at the address that Edge's instances file lists
+  community.docker.docker_container:
+    name: edge-valkey-proxy
+    image: "{{ edge_valkey_proxy_image }}"
+    state: started
+    restart_policy: unless-stopped
+    user: "{{ edge_valkey_proxy_uid }}"
+    networks:
+      - name: edge
+        ipv4_address: "{{ edge_valkey_proxy_address }}"
+    networks_cli_compatible: true
+    entrypoint: [/bin/sh, -c]
+    command:
+      - >-
+        VALKEY_PROXY_PASSWORD="$(cat /run/valkey-proxy/password)"
+        exec haproxy -W -db -f /run/valkey-proxy/haproxy.cfg
+    etc_hosts: "{{ contelys_hosts }}"
+    volumes:
+      - "{{ edge_valkey_proxy_etc }}:/run/valkey-proxy:ro"
+    labels:
+      contelys.inputs: "{{ edge_valkey_proxy_inputs.stdout }}"

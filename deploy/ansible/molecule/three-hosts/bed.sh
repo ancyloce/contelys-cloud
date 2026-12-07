@@ -2,19 +2,24 @@
 # Edge's three-host test bed (Edge's ticket 21), on the workstation that runs it:
 #
 #   bed.sh up            creates the bed, or brings it back to its configuration
-#   bed.sh verify        checks it (verify.yml); it leaves Valkey's primary on another host
+#   bed.sh verify        checks it (verify.yml) and runs V14 (v14.yml); it leaves Valkey's primary on
+#                        another host
 #   bed.sh drain <host>  takes an Edge host out of the balancer and out of the internal name
 #   bed.sh ready <host>  returns it to both
 #   bed.sh down          removes the bed, its VMs, its network and its files
 #
 # The hosts are edge-1, edge-2 and edge-3. The bed keeps its files in $BED_STATE, by default
 # ~/.cache/contelys-bed. Its network is the libvirt network contelys-bed, 10.20.0.0/24, whose gateway
-# 10.20.0.1 runs the balancer, at port 443, and the DNS server.
+# 10.20.0.1 runs the balancer, at port 443, and the DNS server. bed.sh up builds Edge's renderer at the
+# version that the version manifest pins, from Edge's repository at $EDGE_REPO, by default the
+# checkout's platform/edge, which needs that version's tag.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 ansible_dir=$(cd "$here/../.." && pwd)
 network=contelys-bed
+manifest=$(cd "$ansible_dir/../.." && pwd)/version-manifest.yaml
+export EDGE_REPO=${EDGE_REPO:-$(cd "$ansible_dir/../.." && pwd)/platform/edge}
 export BED_STATE=${BED_STATE:-$HOME/.cache/contelys-bed}
 export LIBVIRT_DEFAULT_URI=qemu:///system
 # Galaxy needs no credentials, and ansible-galaxy refuses a ~/.netrc that others may read.
@@ -32,6 +37,17 @@ runtime() {
   local port
   port=$(sed -n 's/^ *stats socket ipv4@127\.0\.0\.1:\([0-9]*\).*/\1/p' "$balancer")
   timeout 5 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$0" && printf "%s\n" "$1" >&3 && cat <&3' "$port" "$1"
+}
+
+# renderer builds Edge's renderer at the version that the manifest pins, once for each version.
+renderer() {
+  local version source
+  version=$(awk '$1 == "edge:" {for (i = 2; i <= NF; i++) if ($i == "{version:") {sub(/,$/, "", $(i + 1)); print $(i + 1)}}' "$manifest")
+  [ -x "$BED_STATE/edge-render-$version" ] && return
+  source=$(mktemp -d)
+  trap 'rm -rf "$source"' RETURN
+  git -C "$EDGE_REPO" archive "$version" | tar -x -C "$source"
+  (cd "$source" && GOWORK=off go build -buildvcs=false -o "$BED_STATE/edge-render-$version" ./cmd/edge)
 }
 
 # host_line names the line of the internal name's file that holds the host.
@@ -59,6 +75,7 @@ case ${1:-} in
     if [ "$(virsh net-info "$network" | awk '/^Active:/ {print $2}')" != yes ]; then
       virsh net-start "$network"
     fi
+    renderer
     molecule converge
     ;;
   verify)

@@ -5,3 +5,20 @@ edge_upstreams:
   - {group: edge, port: "{{ edge_internal_url | urlsplit('port') }}"}
   - {group: identity, port: "{{ identity_port }}"}
   - {group: keycloak, port: "{{ keycloak_port }}"}
+
+# Edge's Docker network. Its subnet is fixed, so that the proxy that follows the Valkey primary has a
+# fixed address, the one that Edge's instances file lists under valkey (Edge's design, sections 03 and
+# 05). Docker gives the network's other containers addresses from the range alone, which leaves the
+# proxy's address free when a host starts again and Docker starts its containers in any order. An
+# installation whose own networks overlap the subnet names another, with a range in it and an address
+# outside the range.
+edge_network_subnet: 172.30.255.0/24
+edge_network_range: 172.30.255.128/25
+edge_valkey_proxy_address: 172.30.255.2
+# The proxy: HAProxy as the version manifest pins it, run as the image's own user, and the Valkey user
+# of its health checks, to whom Valkey's users must grant INFO alone (ADR 0070). The inventory names
+# that user's password as edge_valkey_proxy_password.
+edge_valkey_proxy_image: "{{ contelys_manifest.infrastructure.haproxy.image }}@{{ contelys_manifest.infrastructure.haproxy.digest }}"
+edge_valkey_proxy_uid: "99"
+edge_valkey_proxy_user: edge-proxy
+edge_valkey_proxy_etc: "{{ contelys_etc }}/edge/valkey-proxy"

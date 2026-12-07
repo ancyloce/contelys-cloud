@@ -30,6 +30,8 @@ notifications_port: 8446
 # Keycloak's cluster transport, and the failure detection that JGroups runs 50000 ports above it.
 keycloak_transport_port: 7800
 keycloak_failure_detection_port: "{{ keycloak_transport_port | int + 50000 }}"
+# Valkey's port on the hosts of the group valkey, which the proxy beside each Edge instance follows.
+valkey_port: 6379
 
 # The bridge of each group's Docker network, by the group. The containers of a group's deployable run
 # on a Docker network of the group's name, and the network rules know a container by the bridge that its

@@ -1,4 +1,5 @@
 user default off
-user edge on >{{ bed_passwords.edge }} ~* &* +@all
+user edge on >{{ bed_passwords.edge }} ~plugin-limit-count:* -@all +eval +evalsha +pttl +set +incrby
+user edge-proxy on >{{ bed_passwords['edge-proxy'] }} -@all +info
 user replica on >{{ bed_passwords.replica }} +psync +replconf +ping
 user sentinel on >{{ bed_passwords.sentinel }} allchannels +multi +slaveof +replicaof +ping +exec +subscribe +config|rewrite +role +publish +info +client|setname +client|kill +script|kill

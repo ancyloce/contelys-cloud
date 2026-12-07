@@ -39,21 +39,24 @@
         creates: "{{ file }}.crt"
       vars:
         file: "{{ item.0 }}-{{ item.1 }}"
-        common_name: "{{ 'valkey' if item.1 == 'valkey' else application_hostname }}"
-        names: >-
-          {{ ('DNS:valkey,IP:' ~ hostvars[item.0].internal_address) if item.1 == 'valkey'
-             else ('DNS:' ~ application_hostname ~ ',DNS:' ~ authentication_hostname) }}
-      loop: "{{ groups['bed'] | product(['valkey', 'stub']) | list }}"
+        certificate: "{{ certificates[item.1] }}"
+        common_name: "{{ certificate.cn }}"
+        names: "{{ certificate.names }}"
+        certificates:
+          valkey: {cn: valkey, names: "DNS:valkey,IP:{{ hostvars[item.0].internal_address }}"}
+          projects: {cn: projects, names: "DNS:projects"}
+          stub: {cn: "{{ application_hostname }}", names: "DNS:{{ application_hostname }},DNS:{{ authentication_hostname }}"}
+      loop: "{{ groups['bed'] | product(['valkey', 'stub', 'projects']) | list }}"
       loop_control:
         label: "{{ item.0 }}-{{ item.1 }}"
 
-    - name: The passwords of Valkey's users, edge for Edge's limiter, replica and sentinel
+    - name: The passwords of Valkey's users, edge for Edge's limiter, edge-proxy for the proxy's checks, replica and sentinel
       ansible.builtin.copy:
         dest: "{{ bed_state }}/valkey-{{ item }}.password"
         content: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_letters', 'digits'], length=32) }}"
         mode: "0600"
         force: false
-      loop: [edge, replica, sentinel]
+      loop: [edge, edge-proxy, replica, sentinel]
 
     - name: The balancer's configuration
       ansible.builtin.template:

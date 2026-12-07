@@ -1,0 +1,171 @@
+# V14 of Edge's design, section 11 (Edge's ticket 22): the shared rate limits work after the Valkey
+# primary fails over, over a connection that still verifies Valkey's certificate. One caller, the same
+# address at every instance, spends projects' budget of bed_v14_budget requests across the instances of
+# Edge, and the next request is refused. Then the VM of the Valkey primary is lost. Once the proxies
+# follow the promoted replica and the window of the first count has passed, the caller spends the
+# budget again across the surviving instances, and is refused again: the counters live on the new
+# primary. Edge's limiter verifies Valkey's certificate for the name valkey through the proxy (the
+# rendered settings are checked first), and passes a request uncounted when it cannot reach Valkey, so
+# the refusal after the failover shows that its verified connection works. The lost VM starts again at
+# the end: its Valkey rejoins as a replica, its proxy follows the new primary, and only that primary
+# reports role:master.
+- name: V14, the shared limits after a failover of the Valkey primary
+  hosts: localhost
+  gather_facts: false
+  vars:
+    routes: "{{ (lookup('ansible.builtin.file', bed_state ~ '/edge/rendered/' ~ hostvars[groups['edge'][0]].internal_address ~ '/apisix.yaml') | from_yaml).routes }}"
+    limits: "{{ routes | selectattr('plugins', 'defined') | map(attribute='plugins') | selectattr('limit-count', 'defined') | map(attribute='limit-count') | list }}"
+    # A counter lives for its limit's window from its first request; V14 waits one second more.
+    counter_lifetime: "{{ limits | map(attribute='time_window') | max + 1 }}"
+    # INFO replication through the proxy on Edge's network, as Edge's limiter reaches Valkey.
+    through_proxy: [docker, run, --rm, --network, edge, -v, "{{ bed_dir }}/tls:/etc/bed/tls:ro", "{{ bed_valkey_image }}",
+                    valkey-cli, --tls, --cacert, /etc/bed/tls/ca.crt, --sni, valkey, -h, "{{ edge_valkey_proxy_address }}",
+                    -p, "{{ valkey_port }}", --user, "{{ edge_valkey_proxy_user }}", --pass, "{{ edge_valkey_proxy_password }}",
+                    --no-auth-warning, info, replication]
+  tasks:
+    - name: Each instance verifies Valkey's certificate for the name valkey
+      ansible.builtin.assert:
+        that:
+          - limits | length > 0
+          - limits | map(attribute='redis_ssl') | unique == [true]
+          - limits | map(attribute='redis_ssl_verify') | unique == [true]
+          - limits | map(attribute='redis_server_name') | unique == ['valkey']
+          - limits | map(attribute='redis_host') | unique == [edge_valkey_proxy_address]
+        quiet: true
+
+    - name: The window of any earlier count passes
+      ansible.builtin.pause:
+        seconds: "{{ counter_lifetime }}"
+
+    - name: The caller spends the budget across the instances
+      ansible.builtin.command:
+        argv: "{{ bed_edge_request }}"
+      delegate_to: "{{ groups['edge'][item % groups['edge'] | length] }}"
+      loop: "{{ range(bed_v14_budget | int) | list }}"
+      register: v14_before
+      changed_when: false
+      failed_when: v14_before.stdout != '202'
+
+    - name: The next request is refused, at another instance
+      ansible.builtin.command:
+        argv: "{{ bed_edge_request }}"
+      delegate_to: "{{ groups['edge'][bed_v14_budget | int % groups['edge'] | length] }}"
+      register: v14_refused_before
+      changed_when: false
+      failed_when: v14_refused_before.stdout != '429'
+
+    - name: The primary, as Sentinel knows it
+      ansible.builtin.command:
+        argv: [docker, exec, valkey-sentinel, valkey-cli, --tls, --cacert, /etc/bed/tls/ca.crt, -p, "{{ bed_sentinel_port }}",
+               sentinel, get-master-addr-by-name, contelys]
+      delegate_to: "{{ groups['bed'][0] }}"
+      become: true
+      register: v14_primary
+      changed_when: false
+
+    - name: The VM of the primary, and the hosts that survive it
+      ansible.builtin.set_fact:
+        v14_lost: "{{ bed_host_of[v14_primary.stdout_lines[0]] }}"
+        v14_survivors: "{{ groups['edge'] | difference([bed_host_of[v14_primary.stdout_lines[0]]]) }}"
+        v14_counted_from: "{{ lookup('ansible.builtin.pipe', 'date +%s') }}"
+
+    - name: The VM of the primary is lost
+      ansible.builtin.command:
+        argv: [virsh, --connect, qemu:///system, destroy, "contelys-bed-{{ v14_lost }}"]
+      changed_when: true
+
+    - name: Each surviving proxy reaches a primary on another host
+      ansible.builtin.command:
+        argv: "{{ through_proxy }}"
+      delegate_to: "{{ item }}"
+      become: true
+      loop: "{{ v14_survivors }}"
+      register: v14_followed
+      until: "'role:master' in v14_followed.stdout"
+      retries: 60
+      delay: 1
+      changed_when: false
+
+    - name: The window of the first count passes
+      ansible.builtin.pause:
+        seconds: "{{ [counter_lifetime | int - (lookup('ansible.builtin.pipe', 'date +%s') | int - v14_counted_from | int), 1] | max }}"
+
+    # A worker of a surviving instance checks the lost host's stub of projects only from its own first
+    # call of it, so that call answers 502 (Edge's design, section 07, "When the checks start"). The
+    # limiter counted the request before Edge proxied it, so it spends the budget as a 202 does.
+    - name: The caller spends the budget again across the surviving instances
+      ansible.builtin.command:
+        argv: "{{ bed_edge_request }}"
+      delegate_to: "{{ v14_survivors[item % v14_survivors | length] }}"
+      loop: "{{ range(bed_v14_budget | int) | list }}"
+      register: v14_after
+      changed_when: false
+      failed_when: v14_after.stdout not in ['202', '502']
+
+    - name: The next request is refused again, so the counters live on the new primary
+      ansible.builtin.command:
+        argv: "{{ bed_edge_request }}"
+      delegate_to: "{{ v14_survivors[bed_v14_budget | int % v14_survivors | length] }}"
+      register: v14_refused_after
+      changed_when: false
+      failed_when: v14_refused_after.stdout != '429'
+
+    - name: The lost VM starts again
+      ansible.builtin.command:
+        argv: [virsh, --connect, qemu:///system, start, "contelys-bed-{{ v14_lost }}"]
+      changed_when: true
+
+    - name: Its SSH server answers
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[v14_lost].internal_address }}"
+        port: 22
+        search_regex: OpenSSH
+        timeout: 300
+
+    - name: Its Valkey rejoins as a replica of the new primary
+      ansible.builtin.command:
+        argv: "{{ bed_valkey_replication }}"
+      delegate_to: "{{ v14_lost }}"
+      become: true
+      register: v14_rejoined
+      until: "'role:slave' in v14_rejoined.stdout"
+      retries: 60
+      delay: 2
+      changed_when: false
+
+    - name: The primary, as Sentinel knows it after the lost VM returns
+      ansible.builtin.command:
+        argv: [docker, exec, valkey-sentinel, valkey-cli, --tls, --cacert, /etc/bed/tls/ca.crt, -p, "{{ bed_sentinel_port }}",
+               sentinel, get-master-addr-by-name, contelys]
+      delegate_to: "{{ v14_survivors[0] }}"
+      become: true
+      register: v14_primary_after
+      changed_when: false
+
+    - name: The returned host's proxy reaches that primary, and it is the only one
+      ansible.builtin.command:
+        argv: "{{ through_proxy }}"
+      delegate_to: "{{ v14_lost }}"
+      become: true
+      register: v14_returned
+      until: "'role:master' in v14_returned.stdout"
+      retries: 30
+      delay: 2
+      changed_when: false
+
+    - name: Exactly one Valkey instance reports role:master
+      ansible.builtin.command:
+        argv: "{{ bed_valkey_replication }}"
+      delegate_to: "{{ item }}"
+      become: true
+      loop: "{{ groups['valkey'] }}"
+      register: v14_roles
+      changed_when: false
+
+    - name: It is the primary that Sentinel names
+      ansible.builtin.assert:
+        that:
+          - masters == [bed_host_of[v14_primary_after.stdout_lines[0]]]
+        fail_msg: "role:master on {{ masters }}, Sentinel names {{ v14_primary_after.stdout_lines[0] }}"
+      vars:
+        masters: "{{ v14_roles.results | selectattr('stdout', 'search', 'role:master') | map(attribute='item') | list }}"

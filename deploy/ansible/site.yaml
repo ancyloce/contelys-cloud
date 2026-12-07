@@ -53,7 +53,7 @@
   roles:
     - notifications
 
-- name: Edge's instances file on the hosts of Edge
+- name: Edge's instances file and the proxy that follows the Valkey primary, on the hosts of Edge
   hosts: edge
   gather_facts: false
   roles:

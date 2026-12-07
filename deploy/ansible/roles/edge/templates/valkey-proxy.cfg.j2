@@ -1,0 +1,34 @@
+# Written by Ansible (deploy/ansible/roles/edge): the proxy beside this Edge instance, which follows the
+# Valkey primary (Edge's design, section 05). It passes each TCP connection through without ending
+# TLS, and keeps in service only the Valkey instance whose health check reports role:master.
+global
+  log stdout format raw local0
+
+defaults
+  mode tcp
+  log global
+  option tcplog
+  timeout connect 2s
+  # Edge's limiter keeps its connections open between requests.
+  timeout client 5m
+  timeout server 5m
+
+frontend valkey
+  bind {{ edge_valkey_proxy_address }}:{{ valkey_port }}
+  default_backend primary
+
+# Each check opens its own TLS connection, verifies the certificate for the name valkey, logs in as
+# {{ edge_valkey_proxy_user }}, and passes only on role:master. A replica's check times out on its
+# expect. When the primary fails its checks, the proxy closes the connections to it.
+backend primary
+  option tcp-check
+  tcp-check send "AUTH {{ edge_valkey_proxy_user }} ${VALKEY_PROXY_PASSWORD}\r\n"
+  tcp-check expect string +OK
+  tcp-check send "INFO replication\r\n"
+  tcp-check expect string role:master
+  tcp-check send "QUIT\r\n"
+  tcp-check expect string +OK
+  default-server check check-ssl verify required ca-file /run/valkey-proxy/ca.crt check-sni valkey verifyhost valkey inter 1s fall 2 rise 2 on-marked-down shutdown-sessions
+{% for host in groups['valkey'] | default([]) | sort %}
+  server {{ host }} {{ hostvars[host].internal_address }}:{{ valkey_port }}
+{% endfor %}

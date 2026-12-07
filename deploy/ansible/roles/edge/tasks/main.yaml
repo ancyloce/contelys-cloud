@@ -1,13 +1,20 @@
-# Edge's instances file and Edge's Docker network on every host of the group edge: one entry for each
-# host of each group in edge_upstreams (decision 4 of Identity's ticket 22). Edge's renderer reads it, as
-# `tooling render` reads deploy/compose/instances.yaml in the single-VM profile. Edge's own container
+# Edge's instances file, Edge's Docker network and the proxy that follows the Valkey primary, on every
+# host of the group edge. The instances file holds one entry for each host of each group in
+# edge_upstreams (decision 4 of Identity's ticket 22), and Valkey at the proxy. Edge's renderer reads it,
+# as `tooling render` reads deploy/compose/instances.yaml in the single-VM profile. Edge's own container
 # comes with Edge's part of the installation, which this role does not install yet (Edge's ticket 23),
 # and runs on the network edge.
-- name: The inventory names Edge's internal listener
+# Without a host of the group valkey the proxy would have no server, and Edge would pass every request
+# uncounted (Edge's design, section 05).
+- name: The inventory names Edge's internal listener, Valkey's hosts and the password of the proxy's Valkey user
   ansible.builtin.assert:
     that:
       - edge_internal_url is defined
-    fail_msg: the inventory names edge_internal_url, the address of Edge's internal listener
+      - groups['valkey'] | default([]) | length > 0
+      - edge_valkey_proxy_password is defined
+    fail_msg: >-
+      the inventory names edge_internal_url, the address of Edge's internal listener, the hosts of the
+      group valkey, and edge_valkey_proxy_password, the password of the Valkey user edge-proxy
     quiet: true
 
 - name: The directory of Edge's files
@@ -33,3 +40,9 @@
     name: edge
     driver_options:
       com.docker.network.bridge.name: "{{ contelys_bridges.edge }}"
+    ipam_config:
+      - subnet: "{{ edge_network_subnet }}"
+        iprange: "{{ edge_network_range }}"
+
+- name: The proxy that follows the Valkey primary
+  ansible.builtin.import_tasks: valkey-proxy.yaml

@@ -57,6 +57,24 @@ RUN tar -xzf /tmp/age.tar.gz -C /tmp && \
       'also as the archive https://github.com/getsops/sops/archive/refs/tags/v3.13.3.tar.gz.' \
       > /out/doc/sops/SOURCE
 
+# HAProxy, which the role edge runs beside each Edge instance from the image that the version manifest
+# pins (ADR 0070), ships unmodified under the GPL-2.0, with parts under the LGPL-2.1. The tooling image
+# carries its licences and the exact source of its version: the project's archive, checked against the
+# digest that the project publishes (ADR 0059).
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS haproxy-source
+ADD --checksum=sha256:56d08f65cfa756e95e8b64b76e28bdd5163c52d8a633dfa6a553f641e575698e \
+    https://www.haproxy.org/download/3.2/src/haproxy-3.2.28.tar.gz /out/doc/haproxy/haproxy-3.2.28.tar.gz
+RUN tar -xzf /out/doc/haproxy/haproxy-3.2.28.tar.gz -C /tmp \
+      haproxy-3.2.28/LICENSE haproxy-3.2.28/doc/gpl.txt haproxy-3.2.28/doc/lgpl.txt && \
+    chmod 0644 /out/doc/haproxy/haproxy-3.2.28.tar.gz && \
+    install -m 0644 /tmp/haproxy-3.2.28/LICENSE /tmp/haproxy-3.2.28/doc/gpl.txt /tmp/haproxy-3.2.28/doc/lgpl.txt /out/doc/haproxy/ && \
+    printf '%s\n' \
+      'HAProxy 3.2.28, the unmodified program of the image docker.io/library/haproxy:3.2.28-alpine that the' \
+      'version manifest pins, is under the GPL-2.0, with parts under the LGPL-2.1 (LICENSE, gpl.txt, lgpl.txt).' \
+      'Its exact source is haproxy-3.2.28.tar.gz beside this file, which https://www.haproxy.org/download/3.2/src/' \
+      'publishes.' \
+      > /out/doc/haproxy/SOURCE
+
 # The Python with which Identity's scenarios apply the realm's play, by the same index digest as
 # services/identity/test/scenario/ansible/Dockerfile: Debian trixie, with the OpenSSL that the
 # evaluation profile's certificate authority uses.
@@ -87,6 +105,7 @@ RUN apt-get update && \
     ansible-galaxy collection install --no-deps -p /usr/share/ansible/collections -r /opt/contelys/deploy/ansible/requirements.yml
 COPY --from=secrets /out/bin/ /usr/local/bin/
 COPY --from=secrets /out/doc/ /usr/share/doc/
+COPY --from=haproxy-source /out/doc/ /usr/share/doc/
 # The commit of the parent repository that the image was built from, which is the configuration
 # revision; the image's own reference, which the Compose profile runs; and the registry of the
 # deployables' images, under the owner's personal account (D2).
