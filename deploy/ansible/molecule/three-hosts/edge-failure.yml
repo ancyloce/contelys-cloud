@@ -1,13 +1,16 @@
 # Edge's design, section 08, row "An Edge instance fails" (Edge's ticket 25): when one instance stops
 # without a drain, the load balancer's check, every second, finds it down within ten seconds, and
-# every request through the balancer reaches another instance. The instance then starts again, and
-# the balancer sends it requests once its check passes twice. The internal DNS name is a file that
-# only a drain changes, so this check does not cover it (ticket 25).
-- name: An Edge instance fails, and the balancer stops sending it requests
+# every request through the balancer reaches another instance. The internal DNS name keeps naming
+# the instance, since only a drain changes it, and a caller whose connection the stopped instance
+# refuses tries the name's next address, as Go's dialer does in every deployable (the owner's
+# decision on ticket 25's F2): every internal call through the name reaches another instance. The
+# instance then starts again, and the balancer sends it requests once its check passes twice.
+- name: An Edge instance fails, and its callers reach the other instances
   hosts: localhost
   gather_facts: false
   vars:
     failing: "{{ groups['edge'] | last }}"
+    caller: "{{ groups['monitoring'] | first }}"
     # The balancer's runtime API, as edge.yml reads it.
     show_stat: [bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/19999 && echo "show stat" >&3 && cat <&3']
     state: "{{ (balancer.stdout_lines | select('match', '^edge,' ~ failing ~ ',') | first).split(',')[17] }}"
@@ -37,6 +40,28 @@
       register: edge_failure_requests
       changed_when: false
       failed_when: edge_failure_requests.stdout is not search(' 202$')
+
+    - name: Internal calls to projects through the name edge, which still names the stopped instance
+      ansible.builtin.include_tasks: callers-start.yml
+      vars:
+        load_path: /projects/edge-failure
+
+    - name: The calls run while the instance is down
+      ansible.builtin.pause:
+        seconds: 10
+
+    - name: The calls stop
+      ansible.builtin.include_tasks: callers-stop.yml
+
+    - name: What the calls received
+      ansible.builtin.debug:
+        msg: "{{ callers_done.stdout }}"
+
+    - name: Every call reached another instance
+      ansible.builtin.assert:
+        that:
+          - (callers_done.stdout | from_json).keys() | list == ['202']
+          - (callers_done.stdout | from_json).values() | sum > 0
 
     - name: The instance starts again
       ansible.builtin.command:
