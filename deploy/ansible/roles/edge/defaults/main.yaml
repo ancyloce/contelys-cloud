@@ -40,9 +40,6 @@ edge_user: "636"
 edge_renderer: /usr/local/bin/edge
 edge_fragments: "{{ contelys_set }}/fragments"
 edge_contracts: "{{ contelys_set }}/contracts"
-# The container's stop timeout, above nginx's worker_shutdown_timeout of 120 s in Edge's defaults
-# file, so that Docker outlasts the drain of the requests in flight (Edge's design, section 08).
-edge_stop_timeout: 125
 # How long the role waits for an instance to answer on its control listener after a start.
 edge_start_retries: 60
 # How long, in seconds, the draining of a deployable's instance waits for each Edge instance's active

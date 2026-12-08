@@ -163,6 +163,16 @@
     group: root
     mode: "0755"
 
+# Docker must outlast nginx's drain of the requests in flight, whose limit Edge's defaults file sets
+# with the stop timeout beside it, so the renderer of the version that runs prints it (Edge's
+# design, section 08).
+- name: The container's stop timeout, from Edge's defaults file
+  ansible.builtin.command:
+    argv: ["{{ edge_etc }}/bin/edge", stop-timeout]
+  register: edge_stop_timeout
+  changed_when: false
+  check_mode: false
+
 # The trial load starts the image that the instance runs, so the host holds it before the rendering.
 - name: Edge's image
   community.docker.docker_image:
@@ -221,7 +231,7 @@
       - "{{ edge_etc }}/secrets/ca.crt:/etc/edge/ca.crt:ro"
     labels:
       contelys.inputs: "{{ edge_inputs.stdout }}"
-    stop_timeout: "{{ edge_stop_timeout }}"
+    stop_timeout: "{{ edge_stop_timeout.stdout | int }}"
   check_mode: true
   register: edge_planned
 
