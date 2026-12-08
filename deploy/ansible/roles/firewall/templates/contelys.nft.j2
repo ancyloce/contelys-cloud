@@ -8,11 +8,13 @@ delete table inet contelys
 {% set ports = firewall_ports | selectattr('group', 'in', group_names) | list %}
 table inet contelys {
 {% for rule in firewall_ports %}
-{%   set clients = rule.clients | select('in', groups) | map('extract', groups) | flatten | unique
-                   | map('extract', hostvars, 'internal_address') | unique | sort %}
+{%   set sources = rule.clients + (rule.addresses | default([])) %}
+{%   set clients = ((rule.clients | select('in', groups) | map('extract', groups) | flatten | unique
+                    | map('extract', hostvars, 'internal_address') | list) + (rule.addresses | default([])))
+                   | unique | sort %}
 {%   set servers = groups[rule.group] | default([]) | map('extract', hostvars, 'internal_address') | unique | sort %}
-  # Port {{ rule.port }} of the hosts of {{ rule.group }}, for {{ rule.clients | join(', ') }}: the hosts
-  # that may connect, and the hosts that publish it.
+  # Port {{ rule.port }} of the hosts of {{ rule.group }}, for {{ sources | join(', ') }}:
+  # the addresses that may connect, and the hosts that publish it.
   set clients_{{ rule.port }} {
     type ipv4_addr
 {%   if clients %}

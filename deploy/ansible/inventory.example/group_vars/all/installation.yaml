@@ -8,6 +8,12 @@
 #   smtp_password                     when the SMTP server requires a sign-in
 #   edge_valkey_proxy_password        the password of the Valkey user edge-proxy, with which the proxy
 #                                     beside each Edge instance checks which Valkey is the primary
+#   edge_valkey_password              the password of the Valkey user edge, with which Edge counts its
+#                                     shared limits
+#   edge_application_certificate      the certificate of the application hostname, which names it, with
+#   edge_application_key              its chain, and its key, from a public certificate authority
+#   edge_authentication_certificate   the same for the authentication hostname. One certificate for both
+#   edge_authentication_key           hostnames, or a wildcard, is given as both pairs
 #
 # `tooling secrets identity`, `tooling secrets keycloak` and `tooling secrets notifications` write
 # group_vars/<slug>/secrets.sops.yaml once: Identity's two signing keys, the secrets of its two clients
@@ -28,6 +34,19 @@ kafka_brokers:
   - kafka-1:9093
   - kafka-2:9093
   - kafka-3:9093
+
+# The addresses from which the load balancer connects to Edge's external listener, the only ones that
+# the network rules admit there. Edge takes a request's client address from the PROXY protocol header
+# of such a connection alone (Edge's design, section 06).
+load_balancer_addresses:
+  - 10.0.0.5
+
+# Edge's restart procedure (Edge's design, section 08): the commands that take an Edge instance out of
+# the load balancer and the internal DNS name, and return it, which the role runs on the control node
+# with the instance's inventory name appended, and the lifetime in seconds of the name's answers.
+edge_take_out_command: [/inventory/bin/edge-service, out]
+edge_return_command: [/inventory/bin/edge-service, in]
+edge_dns_ttl: 30
 
 # Edge's internal listener, at the name edge, which resolves to every Edge instance (ADR 0035) and which
 # Edge's certificate carries.

@@ -1,0 +1,74 @@
+# Edge's part on the monitoring hosts (Edge's design, section 09; ADR 0066): its alert rules, where the
+# platform's Prometheus loads them, its targets, which the blackbox_exporter probes, and the exporter's
+# module edge_revision, which the platform's scrape configuration selects by each target's label module.
+# Each target carries deployable: edge, as Identity's and Notifications' do. The fixed-response route of
+# every instance is probed with edge_revision, whose body must name the revision that this play
+# distributed, so every apply rewrites it. The certificates are probed on the two public hostnames, at
+# the load balancer, and on each instance's internal listener for the name edge.
+- name: The directories of the rules, the targets and the exporter's modules
+  ansible.builtin.file:
+    path: "{{ edge_prometheus_etc }}/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [rules, targets, modules]
+
+- name: Edge's alert rules
+  ansible.builtin.copy:
+    src: "{{ edge_rules }}"
+    dest: "{{ edge_prometheus_etc }}/rules/edge.rules.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Edge's targets
+  ansible.builtin.copy:
+    content: |
+      # Written by Ansible (deploy/ansible/roles/edge): the fixed-response route of every Edge instance,
+      # which the module edge_revision reads over TLS and so also reports the expiry of the certificate
+      # edge on the internal listener, and the two public hostnames' certificates, each under its name.
+      {{ [{'targets': instances | map('regex_replace', '^', 'https://') | map('regex_replace', '$', ':' ~ internal_port ~ '/edge/revision') | list,
+           'labels': {'deployable': 'edge', 'module': 'edge_revision', 'server_name': 'edge'}},
+          {'targets': [application_hostname ~ ':443'],
+           'labels': {'deployable': 'edge', 'server_name': application_hostname}},
+          {'targets': [authentication_hostname ~ ':443'],
+           'labels': {'deployable': 'edge', 'server_name': authentication_hostname}}] | to_nice_yaml(indent=2) }}
+    dest: "{{ edge_prometheus_etc }}/targets/edge.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    instances: "{{ groups['edge'] | map('extract', hostvars, 'internal_address') | unique | sort }}"
+    internal_port: "{{ edge_internal_url | urlsplit('port') }}"
+
+# The authority's certificate verifies the internal listener's certificate for the name edge. The
+# exporter reads both files at the paths that this host gives them.
+- name: The authority's certificate, which the module trusts
+  ansible.builtin.copy:
+    src: "{{ contelys_inventory }}/ca.crt"
+    dest: "{{ edge_prometheus_etc }}/modules/edge-ca.crt"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: The exporter's module edge_revision, with the revision that this play distributed
+  ansible.builtin.copy:
+    content: |
+      # Written by Ansible (deploy/ansible/roles/edge) with every apply: the probe of an Edge instance's
+      # fixed-response route succeeds only when its body names the revision that Ansible distributed
+      # last (Edge's design, sections 03 and 09).
+      {{ {'modules': {'edge_revision': {
+            'prober': 'http',
+            'timeout': '5s',
+            'http': {
+              'method': 'GET',
+              'valid_status_codes': [200],
+              'fail_if_not_ssl': true,
+              'fail_if_body_not_matches_regexp': ['"revision":"' ~ (contelys_revision | regex_escape) ~ '"'],
+              'tls_config': {'ca_file': edge_prometheus_etc ~ '/modules/edge-ca.crt', 'server_name': 'edge'}}}}}
+         | to_nice_yaml(indent=2) }}
+    dest: "{{ edge_prometheus_etc }}/modules/edge.yaml"
+    owner: root
+    group: root
+    mode: "0644"

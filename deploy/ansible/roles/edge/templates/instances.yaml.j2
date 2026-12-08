@@ -1,11 +1,14 @@
 # Written by Ansible from the inventory (deploy/ansible/roles/edge): the instances of each deployable that
 # Edge routes to, one on every host of its group, at the address at which the other hosts reach that
 # host and the port that it publishes, and Valkey at the proxy beside this instance. Edge verifies each
-# deployable's certificate for the name of its slug (ADR 0039), and Valkey's for the name valkey.
+# deployable's certificate for the name of its slug (ADR 0039), and Valkey's for the name valkey. While
+# a deployable's role drains one of its instances, edge_drained maps the deployable's group to the
+# instance's address, which then has the weight 0 (Edge's design, section 07, tasks/weight.yaml).
 {% for upstream in edge_upstreams if upstream.group in groups %}
 {{ upstream.group }}:
 {%   for host in groups[upstream.group] | sort %}
-  - {address: {{ hostvars[host].internal_address }}, port: {{ upstream.port }}, weight: 1}
+{%     set drained = (edge_drained | default({}))[upstream.group] | default(none) == hostvars[host].internal_address %}
+  - {address: {{ hostvars[host].internal_address }}, port: {{ upstream.port }}, weight: {{ 0 if drained else 1 }}}
 {%   endfor %}
 {% endfor %}
 # Valkey, for Edge's shared limits, at the proxy beside this Edge instance, which follows the primary

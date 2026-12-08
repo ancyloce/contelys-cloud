@@ -1,0 +1,168 @@
+# V10 of Edge's design, section 11 (Edge's ticket 24): the bed's stub of projects, a domain service
+# with an instance on every host, restarts one instance at a time with the draining steps of section
+# 07, which Edge's role offers every deployable's role (roles/edge/tasks/weight.yaml), while internal
+# calls run through the name edge as callers-start.yml makes them; none fails. Then one instance
+# stops without draining: the calls that Edge sends it answer 502 until Edge's passive check removes
+# it, and every call after that reaches another instance. The instance then starts again, and every
+# Edge instance's active checks find it healthy.
+- name: V10, the calls before the restarts
+  hosts: localhost
+  gather_facts: false
+  vars:
+    caller: "{{ groups['monitoring'] | first }}"
+  tasks:
+    - name: Internal calls to projects through the name edge
+      ansible.builtin.include_tasks: callers-start.yml
+      vars:
+        load_path: /projects/v10
+
+    - name: The calls run before the first restart
+      ansible.builtin.pause:
+        seconds: 5
+
+- name: V10, the instances of projects restart one at a time, each drained first
+  hosts: projects
+  gather_facts: false
+  become: true
+  serial: 1
+  max_fail_percentage: 0
+  tasks:
+    - name: Step 1, every Edge instance gives this instance the weight 0 and confirms it
+      ansible.builtin.include_role:
+        name: edge
+        tasks_from: weight
+      vars:
+        edge_weight_group: projects
+        edge_weight: 0
+
+    - name: Step 2, the instance stops
+      ansible.builtin.command:
+        argv: [docker, stop, projects-stub]
+      changed_when: true
+
+    - name: Step 3, it starts again
+      ansible.builtin.command:
+        argv: [docker, start, projects-stub]
+      changed_when: true
+
+    - name: And it is ready
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ bed_projects_port }}"
+        timeout: 30
+
+    - name: Step 4, every Edge instance gives it the weight 1, and its active checks find it healthy
+      ansible.builtin.include_role:
+        name: edge
+        tasks_from: weight
+      vars:
+        edge_weight_group: projects
+        edge_weight: 1
+
+- name: V10, no call failed during the restarts
+  hosts: localhost
+  gather_facts: false
+  vars:
+    caller: "{{ groups['monitoring'] | first }}"
+  tasks:
+    - name: The calls stop
+      ansible.builtin.include_tasks: callers-stop.yml
+
+    - name: What the calls received
+      ansible.builtin.debug:
+        msg: "{{ callers_done.stdout }}"
+
+    - name: Every call was answered by projects
+      ansible.builtin.assert:
+        that:
+          - (callers_done.stdout | from_json).keys() | list == ['202']
+        fail_msg: "{{ callers_done.stdout }}"
+
+- name: V10, one instance stops without draining
+  hosts: localhost
+  gather_facts: false
+  vars:
+    caller: "{{ groups['monitoring'] | first }}"
+    stopped: "{{ groups['projects'] | sort | last }}"
+    stopped_address: "{{ hostvars[stopped].internal_address }}"
+  tasks:
+    - name: Internal calls to projects through the name edge
+      ansible.builtin.include_tasks: callers-start.yml
+      vars:
+        load_path: /projects/v10
+
+    - name: The instance stops without draining
+      ansible.builtin.command:
+        argv: [docker, stop, --time, "0", projects-stub]
+      delegate_to: "{{ stopped }}"
+      become: true
+      changed_when: true
+
+    - name: Every Edge instance's passive check removes it
+      ansible.builtin.uri:
+        url: http://127.0.0.1:{{ edge_control_port }}/v1/healthcheck/upstreams/projects
+      delegate_to: "{{ item }}"
+      become: true
+      register: v10_removed
+      until: >-
+        v10_removed.json.nodes | default([]) | selectattr('ip', '==', stopped_address)
+        | map(attribute='status') | list == ['unhealthy']
+      retries: 60
+      delay: 1
+      loop: "{{ groups['edge'] | sort }}"
+
+    - name: The calls stop
+      ansible.builtin.include_tasks: callers-stop.yml
+
+    - name: What the calls received until the passive checks removed the instance
+      ansible.builtin.debug:
+        msg: "{{ callers_done.stdout }}"
+
+    - name: Each call was answered by projects, or with 502 when Edge sent it to the stopped instance
+      ansible.builtin.assert:
+        that:
+          - (callers_done.stdout | from_json).keys() | difference(['202', '502']) | length == 0
+          - (callers_done.stdout | from_json).values() | sum > 0
+        fail_msg: "{{ callers_done.stdout }}"
+
+    - name: Internal calls to projects after the removal
+      ansible.builtin.include_tasks: callers-start.yml
+      vars:
+        load_path: /projects/v10
+
+    - name: The calls run after the removal
+      ansible.builtin.pause:
+        seconds: 10
+
+    - name: The calls stop
+      ansible.builtin.include_tasks: callers-stop.yml
+
+    - name: What the calls received after the removal
+      ansible.builtin.debug:
+        msg: "{{ callers_done.stdout }}"
+
+    - name: Every call after the removal reached another instance
+      ansible.builtin.assert:
+        that:
+          - (callers_done.stdout | from_json).keys() | list == ['202']
+        fail_msg: "{{ callers_done.stdout }}"
+
+    - name: The instance starts again
+      ansible.builtin.command:
+        argv: [docker, start, projects-stub]
+      delegate_to: "{{ stopped }}"
+      become: true
+      changed_when: true
+
+    - name: Every Edge instance's active checks find it healthy
+      ansible.builtin.uri:
+        url: http://127.0.0.1:{{ edge_control_port }}/v1/healthcheck/upstreams/projects
+      delegate_to: "{{ item }}"
+      become: true
+      register: v10_returned
+      until: >-
+        v10_returned.json.nodes | default([]) | selectattr('ip', '==', stopped_address)
+        | map(attribute='status') | list == ['healthy']
+      retries: 60
+      delay: 1
+      loop: "{{ groups['edge'] | sort }}"

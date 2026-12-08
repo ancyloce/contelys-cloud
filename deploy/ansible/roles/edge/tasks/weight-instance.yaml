@@ -1,0 +1,38 @@
+# One Edge instance, on the host edge_render_host, applies the weight of one deployable's instance:
+# the instance on this host (weight.yaml).
+- name: The instances file, with the weight of this host's instance
+  ansible.builtin.template:
+    src: instances.yaml.j2
+    dest: "{{ contelys_etc }}/edge/instances.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    edge_drained: "{{ {edge_weight_group: internal_address} if edge_weight | int == 0 else {} }}"
+  delegate_to: "{{ edge_render_host }}"
+
+# The renderer's trial load starts the image that this run installs, which in an upgrade only
+# Edge's play would pull otherwise, after the deployables' plays.
+- name: Edge's image, for the trial load
+  community.docker.docker_image:
+    name: "{{ edge_image }}"
+    source: pull
+  delegate_to: "{{ edge_render_host }}"
+
+- name: Edge renders the weight
+  ansible.builtin.import_tasks: render.yaml
+
+- name: Edge applied it
+  ansible.builtin.import_tasks: confirm.yaml
+
+- name: Edge's active checks find the instance healthy again
+  ansible.builtin.uri:
+    url: http://127.0.0.1:{{ edge_control_port }}/v1/healthcheck/upstreams/{{ edge_weight_group }}
+  delegate_to: "{{ edge_render_host }}"
+  register: edge_health
+  until: >-
+    edge_health.json.nodes | default([]) | selectattr('ip', '==', internal_address)
+    | map(attribute='status') | list == ['healthy']
+  retries: "{{ edge_health_retries }}"
+  delay: 1
+  when: edge_weight | int == 1

@@ -1,0 +1,9 @@
+# Written by Ansible from the inventory (deploy/ansible/roles/edge): the values of the installation as a
+# whole that Edge's renderer reads (Edge's design, section 03). With the load balancer's addresses Edge's
+# external listener accepts only connections that start with a PROXY protocol header, and takes the
+# client address from it only when the connection comes from one of them. The metrics route admits the
+# telemetry collectors alone: the hosts of the group monitoring, where Prometheus scrapes Edge.
+application_hostname: {{ application_hostname | to_json }}
+authentication_hostname: {{ authentication_hostname | to_json }}
+load_balancer_addresses: {{ load_balancer_addresses | to_json }}
+collector_addresses: {{ groups['monitoring'] | default([]) | map('extract', hostvars, 'internal_address') | unique | sort | to_json }}

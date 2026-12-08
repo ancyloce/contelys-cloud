@@ -1,0 +1,84 @@
+# V08 of Edge's design, section 11 (Edge's ticket 23): traffic spread unevenly over several Edge
+# instances meets one shared budget. One client, as the balancer's PROXY protocol header names it,
+# spends the budget of projects' route, seven tenths at the first instance, two at the second and one
+# at the third, and every request is admitted. Its next request is refused at every instance, while
+# another client still has its own budget at each. The budget is the count of the route's shared limit
+# as the instances rendered it, and each run names clients that no earlier run counted. If any request
+# passed uncounted, its instance's log names the reason ("failed to limit count").
+- name: V08, the shared limits across unevenly loaded instances
+  hosts: localhost
+  gather_facts: false
+  vars:
+    instances: "{{ bed_edge_listeners }}"
+    statuses: "{{ answers | dict2items | map(attribute='value') | map('dict2items') | flatten | map(attribute='key') | unique }}"
+    total: "{{ answers | dict2items | map(attribute='value') | map('dict2items') | flatten | map(attribute='value') | sum }}"
+  tasks:
+    - name: The routes that the first instance rendered
+      ansible.builtin.slurp:
+        src: "{{ hostvars[groups['edge'][0]].bed_edge_routes }}"
+      delegate_to: "{{ groups['edge'][0] }}"
+      become: true
+      register: v08_routes
+      no_log: true
+
+    - name: The budget of projects' route, and two clients that no earlier run counted
+      ansible.builtin.set_fact:
+        v08_budget: "{{ (v08_routes.content | b64decode | from_yaml).routes | selectattr('name', 'match', '^projects ')
+                        | map(attribute='plugins') | map(attribute='limit-count') | map(attribute='count') | first }}"
+        v08_first: "198.51.100.{{ range(1, 255) | random }}"
+        v08_second: "203.0.113.{{ range(1, 255) | random }}"
+
+    # Each worker of an instance opens its connections to Valkey on demand, and a request whose TLS
+    # handshake to Valkey outlasts the limiter's timeout passes uncounted (design section 08). On the
+    # bed's two processors a burst into empty pools times out a few handshakes, so a third client fills
+    # the pools first, and V08 counts on connections that are already open.
+    - name: A third client opens each instance's connections to Valkey
+      ansible.builtin.command:
+        argv: "{{ bed_spend + ['192.0.2.' ~ range(1, 255) | random, (64 * instances | length) | string]
+                  + instances | map('regex_replace', '$', '=1') | list }}"
+      changed_when: false
+
+    - name: The first client spends the budget, unevenly across the instances
+      ansible.builtin.command:
+        argv: "{{ bed_spend + [v08_first, v08_budget | string, instances[0] ~ '=7', instances[1] ~ '=2', instances[2] ~ '=1'] }}"
+      register: v08_spent
+      changed_when: false
+
+    - name: Every request was admitted
+      ansible.builtin.assert:
+        that:
+          - statuses == ['202']
+          - total | int == v08_budget | int
+        fail_msg: "{{ answers | to_json }}"
+      vars:
+        answers: "{{ v08_spent.stdout | from_json }}"
+
+    - name: The first client's next request at each instance
+      ansible.builtin.command:
+        argv: "{{ bed_spend + [v08_first, instances | length | string] + instances | map('regex_replace', '$', '=1') | list }}"
+      register: v08_refused
+      changed_when: false
+
+    - name: Each instance refused it
+      ansible.builtin.assert:
+        that:
+          - statuses == ['429']
+          - answers | length == instances | length
+        fail_msg: "{{ answers | to_json }}"
+      vars:
+        answers: "{{ v08_refused.stdout | from_json }}"
+
+    - name: The second client's request at each instance
+      ansible.builtin.command:
+        argv: "{{ bed_spend + [v08_second, instances | length | string] + instances | map('regex_replace', '$', '=1') | list }}"
+      register: v08_other
+      changed_when: false
+
+    - name: Each instance admitted it
+      ansible.builtin.assert:
+        that:
+          - statuses == ['202']
+          - answers | length == instances | length
+        fail_msg: "{{ answers | to_json }}"
+      vars:
+        answers: "{{ v08_other.stdout | from_json }}"

@@ -11,6 +11,9 @@ contelys_revision: "{{ lookup('ansible.builtin.env', 'COMMIT') }}"
 # installation with a mirror names it here.
 contelys_registry: "{{ lookup('ansible.builtin.env', 'REGISTRY') }}"
 contelys_tooling_image: "{{ lookup('ansible.builtin.env', 'TOOLING_IMAGE') }}"
+# The tooling image's command on the operator's machine, inside the tooling container in which the
+# playbooks run, which the role certificate calls as `tooling sign`.
+contelys_tooling_command: /usr/local/bin/tooling
 # The operator's inventory, with the installation's certificate authority, as the tooling image mounts
 # it.
 contelys_inventory: /inventory
@@ -23,7 +26,12 @@ contelys_etc: /etc/contelys
 
 # The port at which a host publishes each listener, which the roles of the containers, the network
 # rules, Edge's instances file and the monitoring all read. Edge's internal listener is at the port of
-# edge_internal_url.
+# edge_internal_url, and its external listener, which only the load balancer reaches, at
+# edge_external_port. Edge's control listener is published on each host's loopback address alone, at
+# edge_control_port. Edge's defaults file fixes the three ports inside the container (Edge's design,
+# section 02), so a host publishes each at the same port.
+edge_external_port: 9443
+edge_control_port: 9090
 identity_port: 8444
 keycloak_port: 8445
 notifications_port: 8446

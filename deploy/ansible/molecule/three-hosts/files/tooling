@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# The bed's stand-in for `tooling sign <name>` of deploy/tooling/tooling.sh, which the role certificate
+# calls on the operator's machine, with the same contract: it reads the certificate in place for the
+# workload <name> on stdin, and prints "current" when the bed's authority issued it for <name> and it has
+# more than 30 days to run; otherwise a new key, then its certificate, in PEM. The bed's authority in
+# $BED_STATE/tls is a root that signs directly, so no issuing authority's certificate follows.
+set -euo pipefail
+
+[ "${1:-}" = sign ] && [ $# -eq 2 ] || { echo "usage: tooling sign <name>; the bed's stand-in knows sign alone" >&2; exit 2; }
+name=$2
+ca=${BED_STATE:?}/tls
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cat > "$work/current.pem"
+if [ -s "$work/current.pem" ] && openssl x509 -in "$work/current.pem" -out "$work/current.crt" 2>/dev/null &&
+  openssl verify -CAfile "$ca/ca.crt" "$work/current.crt" > /dev/null 2>&1 &&
+  openssl x509 -in "$work/current.crt" -noout -checkend 2592000 > /dev/null 2>&1 &&
+  openssl x509 -in "$work/current.crt" -noout -ext subjectAltName 2>/dev/null | grep -Eq "(^|[ ,])DNS:$name(,|\$)"; then
+  echo current
+  exit 0
+fi
+openssl req -x509 -new -noenc -newkey ec -pkeyopt ec_paramgen_curve:P-256 -CA "$ca/ca.crt" -CAkey "$ca/ca.key" \
+  -keyout "$work/$name.key" -out "$work/$name.crt" -days 90 -subj "/CN=$name" -addext "subjectAltName=DNS:$name" \
+  -addext "basicConstraints=critical,CA:FALSE" -addext "keyUsage=critical,digitalSignature" \
+  -addext "extendedKeyUsage=serverAuth,clientAuth" 2> /dev/null
+cat "$work/$name.key" "$work/$name.crt"

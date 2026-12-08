@@ -1,0 +1,26 @@
+# Stops the internal calls that callers-start.yml started and registers their answers as
+# callers_done, whose stdout counts each status and each error by its kind.
+- name: The internal calls stop
+  ansible.builtin.file:
+    path: "{{ hostvars[caller].bed_dir }}/callers.stop"
+    state: touch
+    mode: "0644"
+  delegate_to: "{{ caller }}"
+  become: true
+
+- name: The internal calls' answers
+  ansible.builtin.async_status:
+    jid: "{{ callers_load.ansible_job_id }}"
+  delegate_to: "{{ caller }}"
+  become: true
+  register: callers_done
+  until: callers_done.finished
+  retries: 60
+  delay: 1
+
+- name: The callers' network is removed
+  community.docker.docker_network:
+    name: bed-callers
+    state: absent
+  delegate_to: "{{ caller }}"
+  become: true

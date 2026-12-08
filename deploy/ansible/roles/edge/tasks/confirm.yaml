@@ -1,0 +1,21 @@
+# Readiness of the Edge instance on the host edge_render_host: its fixed-response route answers with the
+# revision and digest of the file that render.yaml distributed there, and the instance loaded every
+# route and upstream of it.
+- name: The instance applied the rendered revision
+  ansible.builtin.command:
+    argv:
+      - "{{ edge_etc }}/bin/edge"
+      - confirm
+      - --out={{ edge_etc }}/rendered
+      - --instance={{ hostvars[edge_render_host].internal_address }}
+      - --revision={{ contelys_revision }}
+      - --internal=127.0.0.1:{{ edge_internal_url | urlsplit('port') }}
+      - --control=127.0.0.1:{{ edge_control_port }}
+      - --secrets={{ edge_etc }}/secrets
+  delegate_to: "{{ edge_render_host }}"
+  register: edge_confirmed
+  changed_when: false
+
+- name: The revision and digest that the instance applied
+  ansible.builtin.debug:
+    msg: "{{ edge_confirmed.stdout }}, image {{ edge_image }}"

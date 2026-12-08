@@ -1,11 +1,10 @@
 # Installs what the version manifest of the set pins on the hosts of the operator's inventory, as
 # containers under Docker (ADR 0022, ADR 0058), so far the network rules, Keycloak with the
-# application realm, Identity, Notifications, and Edge's instances file. The shared PostgreSQL
-# cluster and Kafka's brokers, the groups postgres and kafka, come with their own roles, so until
-# then their hosts get the network rules alone. The hosts need Docker, nftables, and Python with
-# requests, which community.docker calls Docker's API with (Debian's python3-requests). They receive
-# images and files alone. Run it from the tooling image of the set, as the user who owns the
-# inventory:
+# application realm, Identity, Notifications, and Edge. The shared PostgreSQL cluster and Kafka's
+# brokers, the groups postgres and kafka, come with their own roles, so until then their hosts get
+# the network rules alone. The hosts need Docker, nftables, and Python with requests, which
+# community.docker calls Docker's API with (Debian's python3-requests). They receive images and
+# files alone. Run it from the tooling image of the set, as the user who owns the inventory:
 #
 #   docker run --rm --user "$(id -u):$(id -g)" -v <inventory>:/inventory -v <age key>:/run/age/key:ro \
 #     -e SOPS_AGE_KEY_FILE=/run/age/key -v "$SSH_AUTH_SOCK:/run/ssh-agent" -e SSH_AUTH_SOCK=/run/ssh-agent \
@@ -53,9 +52,25 @@
   roles:
     - notifications
 
-- name: Edge's instances file and the proxy that follows the Valkey primary, on the hosts of Edge
+# The monitoring expects the revision of this run before any Edge instance applies it, so a run that
+# stops at a host leaves the alert on the instances that did not apply it, and on no other (ADR 0066).
+- name: Edge's alert rules, targets and the revision that the monitoring expects, on the monitoring hosts
+  hosts: monitoring
+  gather_facts: false
+  tasks:
+    - name: Edge's part of the monitoring
+      ansible.builtin.include_role:
+        name: edge
+        tasks_from: monitoring
+
+# Edge behind the operator's load balancer, with the proxy that follows the Valkey primary beside each
+# instance. An instance starts again when its image, its config.yaml or a secret changes, so the hosts
+# take their turn, and a route change is applied without a restart and confirmed on each instance.
+- name: Edge, one host at a time
   hosts: edge
   gather_facts: false
+  serial: 1
+  max_fail_percentage: 0
   roles:
     - edge
 

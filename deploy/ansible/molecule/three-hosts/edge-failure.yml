@@ -1,0 +1,55 @@
+# Edge's design, section 08, row "An Edge instance fails" (Edge's ticket 25): when one instance stops
+# without a drain, the load balancer's check, every second, finds it down within ten seconds, and
+# every request through the balancer reaches another instance. The instance then starts again, and
+# the balancer sends it requests once its check passes twice. The internal DNS name is a file that
+# only a drain changes, so this check does not cover it (ticket 25).
+- name: An Edge instance fails, and the balancer stops sending it requests
+  hosts: localhost
+  gather_facts: false
+  vars:
+    failing: "{{ groups['edge'] | last }}"
+    # The balancer's runtime API, as edge.yml reads it.
+    show_stat: [bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/19999 && echo "show stat" >&3 && cat <&3']
+    state: "{{ (balancer.stdout_lines | select('match', '^edge,' ~ failing ~ ',') | first).split(',')[17] }}"
+  tasks:
+    - name: The instance stops without a drain
+      ansible.builtin.command:
+        argv: [docker, stop, --time, "0", edge]
+      delegate_to: "{{ failing }}"
+      become: true
+      changed_when: true
+
+    - name: The balancer finds it down
+      ansible.builtin.command:
+        argv: "{{ show_stat }}"
+      register: balancer
+      until: state == 'DOWN'
+      retries: 10
+      delay: 1
+      changed_when: false
+
+    - name: Every request through the balancer reaches another instance
+      ansible.builtin.command:
+        argv: [curl, --silent, --show-error, --max-time, "5", --cacert, "{{ bed_state }}/tls/ca.crt",
+               --resolve, "{{ application_hostname }}:443:{{ bed_gateway }}", --write-out, " %{http_code}",
+               "https://{{ application_hostname }}/api/v1/projects"]
+      loop: "{{ range(3 * groups['edge'] | length) | list }}"
+      register: edge_failure_requests
+      changed_when: false
+      failed_when: edge_failure_requests.stdout is not search(' 202$')
+
+    - name: The instance starts again
+      ansible.builtin.command:
+        argv: [docker, start, edge]
+      delegate_to: "{{ failing }}"
+      become: true
+      changed_when: true
+
+    - name: The balancer finds it up again
+      ansible.builtin.command:
+        argv: "{{ show_stat }}"
+      register: balancer
+      until: state == 'UP'
+      retries: 60
+      delay: 1
+      changed_when: false

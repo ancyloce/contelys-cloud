@@ -1,58 +1,83 @@
 # V14 of Edge's design, section 11 (Edge's ticket 22): the shared rate limits work after the Valkey
-# primary fails over, over a connection that still verifies Valkey's certificate. One caller, the same
-# address at every instance, spends projects' budget of bed_v14_budget requests across the instances of
-# Edge, and the next request is refused. Then the VM of the Valkey primary is lost. Once the proxies
-# follow the promoted replica and the window of the first count has passed, the caller spends the
-# budget again across the surviving instances, and is refused again: the counters live on the new
-# primary. Edge's limiter verifies Valkey's certificate for the name valkey through the proxy (the
-# rendered settings are checked first), and passes a request uncounted when it cannot reach Valkey, so
-# the refusal after the failover shows that its verified connection works. The lost VM starts again at
-# the end: its Valkey rejoins as a replica, its proxy follows the new primary, and only that primary
-# reports role:master.
+# primary fails over, over a connection that still verifies Valkey's certificate. One client, as the
+# balancer's PROXY protocol header names it, spends the budget of projects' route across the instances
+# of Edge, and its next request is refused. Then the VM of the Valkey primary is lost. Once the proxies
+# follow the promoted replica, another client spends the budget across the surviving instances, and is
+# refused too: the counters live on the new primary. Edge's limiter verifies Valkey's certificate for
+# the name valkey through the proxy (the rendered settings are checked first), and passes a request
+# uncounted when it cannot reach Valkey, so the refusal after the failover shows that its verified
+# connection works. The lost VM starts again at the end: its Valkey rejoins as a replica, its proxy
+# follows the new primary, and only that primary reports role:master.
 - name: V14, the shared limits after a failover of the Valkey primary
   hosts: localhost
   gather_facts: false
   vars:
-    routes: "{{ (lookup('ansible.builtin.file', bed_state ~ '/edge/rendered/' ~ hostvars[groups['edge'][0]].internal_address ~ '/apisix.yaml') | from_yaml).routes }}"
-    limits: "{{ routes | selectattr('plugins', 'defined') | map(attribute='plugins') | selectattr('limit-count', 'defined') | map(attribute='limit-count') | list }}"
-    # A counter lives for its limit's window from its first request; V14 waits one second more.
-    counter_lifetime: "{{ limits | map(attribute='time_window') | max + 1 }}"
+    instances: "{{ bed_edge_listeners }}"
+    statuses: "{{ answers | dict2items | map(attribute='value') | map('dict2items') | flatten | map(attribute='key') | unique }}"
     # INFO replication through the proxy on Edge's network, as Edge's limiter reaches Valkey.
     through_proxy: [docker, run, --rm, --network, edge, -v, "{{ bed_dir }}/tls:/etc/bed/tls:ro", "{{ bed_valkey_image }}",
                     valkey-cli, --tls, --cacert, /etc/bed/tls/ca.crt, --sni, valkey, -h, "{{ edge_valkey_proxy_address }}",
                     -p, "{{ valkey_port }}", --user, "{{ edge_valkey_proxy_user }}", --pass, "{{ edge_valkey_proxy_password }}",
                     --no-auth-warning, info, replication]
   tasks:
+    # The rendered routes hold Valkey's password, so nothing of them is printed.
+    - name: The routes that each instance rendered
+      ansible.builtin.slurp:
+        src: "{{ hostvars[item].bed_edge_routes }}"
+      delegate_to: "{{ item }}"
+      become: true
+      loop: "{{ groups['edge'] }}"
+      register: v14_routes
+      no_log: true
+
+    - name: The shared limits of every instance's routes
+      ansible.builtin.set_fact:
+        v14_limits: "{{ v14_routes.results | map(attribute='content') | map('b64decode') | map('from_yaml')
+                        | map(attribute='routes') | flatten | selectattr('plugins', 'defined') | map(attribute='plugins')
+                        | selectattr('limit-count', 'defined') | map(attribute='limit-count') | list }}"
+      no_log: true
+
     - name: Each instance verifies Valkey's certificate for the name valkey
       ansible.builtin.assert:
         that:
-          - limits | length > 0
-          - limits | map(attribute='redis_ssl') | unique == [true]
-          - limits | map(attribute='redis_ssl_verify') | unique == [true]
-          - limits | map(attribute='redis_server_name') | unique == ['valkey']
-          - limits | map(attribute='redis_host') | unique == [edge_valkey_proxy_address]
+          - v14_limits | length > 0
+          - v14_limits | map(attribute='redis_ssl') | unique == [true]
+          - v14_limits | map(attribute='redis_ssl_verify') | unique == [true]
+          - v14_limits | map(attribute='redis_server_name') | unique == ['valkey']
+          - v14_limits | map(attribute='redis_host') | unique == [edge_valkey_proxy_address]
         quiet: true
 
-    - name: The window of any earlier count passes
-      ansible.builtin.pause:
-        seconds: "{{ counter_lifetime }}"
+    - name: The budget of projects' route, and two clients that no earlier run counted
+      ansible.builtin.set_fact:
+        v14_budget: "{{ v14_limits | map(attribute='count') | unique | first }}"
+        v14_first: "198.51.100.{{ range(1, 255) | random }}"
+        v14_second: "203.0.113.{{ range(1, 255) | random }}"
 
-    - name: The caller spends the budget across the instances
+    # A request whose TLS handshake to Valkey outlasts the limiter's timeout passes uncounted (design
+    # section 08), as a burst into a worker's empty pool can on the bed; see v08.yml.
+    - name: A third client opens each instance's connections to Valkey
       ansible.builtin.command:
-        argv: "{{ bed_edge_request }}"
-      delegate_to: "{{ groups['edge'][item % groups['edge'] | length] }}"
-      loop: "{{ range(bed_v14_budget | int) | list }}"
+        argv: "{{ bed_spend + ['192.0.2.' ~ range(1, 255) | random, (64 * instances | length) | string]
+                  + instances | map('regex_replace', '$', '=1') | list }}"
+      changed_when: false
+
+    - name: The first client spends the budget across the instances
+      ansible.builtin.command:
+        argv: "{{ bed_spend + [v14_first, v14_budget | string] + instances | map('regex_replace', '$', '=1') | list }}"
       register: v14_before
       changed_when: false
-      failed_when: v14_before.stdout != '202'
+      failed_when: statuses != ['202']
+      vars:
+        answers: "{{ v14_before.stdout | from_json }}"
 
-    - name: The next request is refused, at another instance
+    - name: Its next request is refused at every instance
       ansible.builtin.command:
-        argv: "{{ bed_edge_request }}"
-      delegate_to: "{{ groups['edge'][bed_v14_budget | int % groups['edge'] | length] }}"
+        argv: "{{ bed_spend + [v14_first, instances | length | string] + instances | map('regex_replace', '$', '=1') | list }}"
       register: v14_refused_before
       changed_when: false
-      failed_when: v14_refused_before.stdout != '429'
+      failed_when: statuses != ['429']
+      vars:
+        answers: "{{ v14_refused_before.stdout | from_json }}"
 
     - name: The primary, as Sentinel knows it
       ansible.builtin.command:
@@ -67,7 +92,9 @@
       ansible.builtin.set_fact:
         v14_lost: "{{ bed_host_of[v14_primary.stdout_lines[0]] }}"
         v14_survivors: "{{ groups['edge'] | difference([bed_host_of[v14_primary.stdout_lines[0]]]) }}"
-        v14_counted_from: "{{ lookup('ansible.builtin.pipe', 'date +%s') }}"
+        v14_survivor_listeners: "{{ groups['edge'] | difference([bed_host_of[v14_primary.stdout_lines[0]]])
+                                   | map('extract', hostvars, 'internal_address')
+                                   | map('regex_replace', '$', ':' ~ edge_external_port) | list }}"
 
     - name: The VM of the primary is lost
       ansible.builtin.command:
@@ -86,29 +113,33 @@
       delay: 1
       changed_when: false
 
-    - name: The window of the first count passes
-      ansible.builtin.pause:
-        seconds: "{{ [counter_lifetime | int - (lookup('ansible.builtin.pipe', 'date +%s') | int - v14_counted_from | int), 1] | max }}"
+    # The proxy dropped the connections to the lost primary, and with them Edge's pooled connections.
+    - name: A third client opens the surviving instances' connections to Valkey again
+      ansible.builtin.command:
+        argv: "{{ bed_spend + ['192.0.2.' ~ range(1, 255) | random, (64 * v14_survivor_listeners | length) | string]
+                  + v14_survivor_listeners | map('regex_replace', '$', '=1') | list }}"
+      changed_when: false
 
     # A worker of a surviving instance checks the lost host's stub of projects only from its own first
     # call of it, so that call answers 502 (Edge's design, section 07, "When the checks start"). The
     # limiter counted the request before Edge proxied it, so it spends the budget as a 202 does.
-    - name: The caller spends the budget again across the surviving instances
+    - name: The second client spends the budget across the surviving instances
       ansible.builtin.command:
-        argv: "{{ bed_edge_request }}"
-      delegate_to: "{{ v14_survivors[item % v14_survivors | length] }}"
-      loop: "{{ range(bed_v14_budget | int) | list }}"
+        argv: "{{ bed_spend + [v14_second, v14_budget | string] + v14_survivor_listeners | map('regex_replace', '$', '=1') | list }}"
       register: v14_after
       changed_when: false
-      failed_when: v14_after.stdout not in ['202', '502']
+      failed_when: statuses | difference(['202', '502']) | length > 0
+      vars:
+        answers: "{{ v14_after.stdout | from_json }}"
 
-    - name: The next request is refused again, so the counters live on the new primary
+    - name: Its next request is refused at every surviving instance, so the counters live on the new primary
       ansible.builtin.command:
-        argv: "{{ bed_edge_request }}"
-      delegate_to: "{{ v14_survivors[bed_v14_budget | int % v14_survivors | length] }}"
+        argv: "{{ bed_spend + [v14_second, v14_survivor_listeners | length | string] + v14_survivor_listeners | map('regex_replace', '$', '=1') | list }}"
       register: v14_refused_after
       changed_when: false
-      failed_when: v14_refused_after.stdout != '429'
+      failed_when: statuses != ['429']
+      vars:
+        answers: "{{ v14_refused_after.stdout | from_json }}"
 
     - name: The lost VM starts again
       ansible.builtin.command:
