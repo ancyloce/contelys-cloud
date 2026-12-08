@@ -1,20 +1,35 @@
-# Edge's instances file, Edge's Docker network and the proxy that follows the Valkey primary, on every
-# host of the group edge. The instances file holds one entry for each host of each group in
-# edge_upstreams (decision 4 of Identity's ticket 22), and Valkey at the proxy. Edge's renderer reads it,
-# as `tooling render` reads deploy/compose/instances.yaml in the single-VM profile. Edge's own container
-# comes with Edge's part of the installation, which this role does not install yet (Edge's ticket 23),
-# and runs on the network edge.
+# One Edge instance on every host of the group edge, as a container under Docker, behind the operator's
+# load balancer (Edge's design, section 08), with Edge's instances file, Edge's Docker network and the
+# proxy that follows the Valkey primary. The instances file holds one entry for each host of each group
+# in edge_upstreams (decision 4 of Identity's ticket 22), and Valkey at the proxy. Edge's renderer reads
+# it, as `tooling render` reads deploy/compose/instances.yaml in the single-VM profile.
 # Without a host of the group valkey the proxy would have no server, and Edge would pass every request
-# uncounted (Edge's design, section 05).
-- name: The inventory names Edge's internal listener, Valkey's hosts and the password of the proxy's Valkey user
+# uncounted (Edge's design, section 05). Without the load balancer's addresses Edge's external listener
+# would accept TLS from any address and take the client address from no PROXY protocol header.
+- name: The inventory gives what Edge needs
   ansible.builtin.assert:
     that:
+      - contelys_manifest.deployables.edge.digest is string
+      - contelys_manifest.deployables.edge.digest is match('^sha256:')
+      - application_hostname is defined
+      - authentication_hostname is defined
+      - load_balancer_addresses | default([]) | length > 0
+      - edge_take_out_command | default([]) | length > 0
+      - edge_return_command | default([]) | length > 0
+      - edge_dns_ttl is defined
       - edge_internal_url is defined
       - groups['valkey'] | default([]) | length > 0
       - edge_valkey_proxy_password is defined
     fail_msg: >-
-      the inventory names edge_internal_url, the address of Edge's internal listener, the hosts of the
-      group valkey, and edge_valkey_proxy_password, the password of the Valkey user edge-proxy
+      Edge runs from an image that the version manifest pins. The inventory names application_hostname,
+      authentication_hostname, load_balancer_addresses, the addresses from which the load balancer
+      connects to Edge, edge_internal_url, the address of Edge's internal listener, the hosts of the
+      group valkey, and for the restart procedure edge_take_out_command and edge_return_command, the
+      operator's commands that take an Edge instance out of the load balancer and the internal DNS
+      name and return it, and edge_dns_ttl, the lifetime of the name's answers. Its encrypted group
+      variables hold edge_valkey_proxy_password, the password of the Valkey user edge-proxy, and,
+      unless an agent of a secret manager fills Edge's files, edge_valkey_password and the
+      certificate and key of each public hostname (tasks/instance.yaml)
     quiet: true
 
 - name: The directory of Edge's files
@@ -46,3 +61,6 @@
 
 - name: The proxy that follows the Valkey primary
   ansible.builtin.import_tasks: valkey-proxy.yaml
+
+- name: Edge's instance
+  ansible.builtin.import_tasks: instance.yaml

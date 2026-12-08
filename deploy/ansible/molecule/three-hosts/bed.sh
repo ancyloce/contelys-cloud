@@ -2,17 +2,25 @@
 # Edge's three-host test bed (Edge's ticket 21), on the workstation that runs it:
 #
 #   bed.sh up            creates the bed, or brings it back to its configuration
-#   bed.sh verify        checks it (verify.yml) and runs V14 (v14.yml); it leaves Valkey's primary on
-#                        another host
+#   bed.sh idempotence   converges again, and fails when that changes anything
+#   bed.sh verify        checks it (verify.yml), Edge's role (edge.yml) and the balancer when an Edge
+#                        instance fails (edge-failure.yml), and runs the scenarios; it leaves Valkey's
+#                        primary on another host
+#   bed.sh scenarios     runs the four scenarios that need more than one host, V08, V10, V14 and V21
+#                        (scenarios.yml)
+#   bed.sh causes        restarts Edge's instances for each cause of a restart, and checks the changes
+#                        that restart none and an instance that does not become ready (edge-causes.yml)
 #   bed.sh drain <host>  takes an Edge host out of the balancer and out of the internal name
 #   bed.sh ready <host>  returns it to both
 #   bed.sh down          removes the bed, its VMs, its network and its files
 #
 # The hosts are edge-1, edge-2 and edge-3. The bed keeps its files in $BED_STATE, by default
 # ~/.cache/contelys-bed. Its network is the libvirt network contelys-bed, 10.20.0.0/24, whose gateway
-# 10.20.0.1 runs the balancer, at port 443, and the DNS server. bed.sh up builds Edge's renderer at the
-# version that the version manifest pins, from Edge's repository at $EDGE_REPO, by default the
-# checkout's platform/edge, which needs that version's tag.
+# 10.20.0.1 runs the balancer, at port 443, and the DNS server. bed.sh up builds Edge's renderer, which
+# the role edge copies to each host in place of the tooling image's, at the version that the version
+# manifest pins, from Edge's repository at $EDGE_REPO, by default the checkout's platform/edge, which
+# needs that version's tag. With EDGE_SOURCE it builds the renderer of that working tree of Edge
+# instead, at every bed.sh up, which renders for the image that the manifest pins.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -39,15 +47,42 @@ runtime() {
   timeout 5 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$0" && printf "%s\n" "$1" >&3 && cat <&3' "$port" "$1"
 }
 
-# renderer builds Edge's renderer at the version that the manifest pins, once for each version.
+# The renderer that the role edge copies to the hosts, whose path molecule.yml reads.
+edge_version=$(awk '$1 == "edge:" {for (i = 2; i <= NF; i++) if ($i == "{version:") {sub(/,$/, "", $(i + 1)); print $(i + 1)}}' "$manifest")
+if [ -n "${EDGE_SOURCE:-}" ]; then
+  export BED_EDGE_RENDERER=$BED_STATE/edge-render-source
+else
+  export BED_EDGE_RENDERER=$BED_STATE/edge-render-$edge_version
+fi
+
+# renderer builds Edge's renderer: that of EDGE_SOURCE at every call, or that of the version that the
+# manifest pins, once for each version.
 renderer() {
-  local version source
-  version=$(awk '$1 == "edge:" {for (i = 2; i <= NF; i++) if ($i == "{version:") {sub(/,$/, "", $(i + 1)); print $(i + 1)}}' "$manifest")
-  [ -x "$BED_STATE/edge-render-$version" ] && return
+  local source
+  if [ -n "${EDGE_SOURCE:-}" ]; then
+    build_renderer "$EDGE_SOURCE" "$BED_EDGE_RENDERER"
+    return
+  fi
+  [ -x "$BED_EDGE_RENDERER" ] && return
   source=$(mktemp -d)
   trap 'rm -rf "$source"' RETURN
-  git -C "$EDGE_REPO" archive "$version" | tar -x -C "$source"
-  (cd "$source" && GOWORK=off go build -buildvcs=false -o "$BED_STATE/edge-render-$version" ./cmd/edge)
+  edge_tree "$source"
+  build_renderer "$source" "$BED_EDGE_RENDERER"
+}
+
+# edge_tree writes into the directory $1 the source tree of Edge whose renderer the bed runs: the
+# working tree EDGE_SOURCE, or the version that the manifest pins.
+edge_tree() {
+  if [ -n "${EDGE_SOURCE:-}" ]; then
+    cp -R "$EDGE_SOURCE/." "$1"
+  else
+    git -C "$EDGE_REPO" archive "$edge_version" | tar -x -C "$1"
+  fi
+}
+
+# build_renderer builds the renderer of Edge's source tree at $1 as $2.
+build_renderer() {
+  (cd "$1" && GOWORK=off go build -buildvcs=false -o "$2" ./cmd/edge)
 }
 
 # host_line names the line of the internal name's file that holds the host.
@@ -78,8 +113,26 @@ case ${1:-} in
     renderer
     molecule converge
     ;;
+  idempotence)
+    molecule idempotence
+    ;;
   verify)
     molecule verify
+    ;;
+  scenarios)
+    BED_VERIFY=scenarios.yml molecule verify
+    ;;
+  causes)
+    # The renderer of the next version, whose config.yaml differs from this one's in one value, as a new
+    # version of Edge's defaults would.
+    renderer
+    next=$(mktemp -d)
+    trap 'rm -rf "$next"' EXIT
+    edge_tree "$next"
+    sed -i 's/^  worker_rlimit_nofile: 20480$/  worker_rlimit_nofile: 20481/' "$next/internal/infrastructure/defaults.yaml"
+    grep -q '^  worker_rlimit_nofile: 20481$' "$next/internal/infrastructure/defaults.yaml"
+    build_renderer "$next" "$BED_STATE/edge-render-next"
+    BED_NEXT_RENDERER=$BED_STATE/edge-render-next BED_VERIFY=edge-causes.yml molecule verify
     ;;
   drain)
     address=$(address_of "${2:-}")

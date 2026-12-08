@@ -1,0 +1,162 @@
+# V21 of Edge's design, section 11 (Edge's ticket 24): Edge's instances restart one at a time while
+# external requests and internal calls are in flight, and none fails. External requests reach the
+# balancer from the workstation, and internal calls reach the name edge as callers-start.yml makes
+# them, each on a connection of its own. Those are answered at once, so before each instance's
+# restart a slow call to that instance's own address starts too, which must still be in flight when
+# the instance stops: it ends whole, and the stop, which waits for it, ends within seconds of it. The
+# cause is a certificate renewal: each host's certificate for the name edge is removed, so that the
+# role issues a new one, which changes a secret and restarts the instance by the procedure of section
+# 08. WebSocket connections end with their instance, and their clients reconnect (section 04); the
+# bed has no WebSocket upstream.
+- name: V21, the load before the restarts
+  hosts: localhost
+  gather_facts: false
+  vars:
+    scenario: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}"
+    caller: "{{ groups['monitoring'] | first }}"
+  tasks:
+    - name: No stop file of an earlier run
+      ansible.builtin.file:
+        path: "{{ bed_state }}/v21.stop"
+        state: absent
+
+    - name: External requests through the balancer
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ scenario }}/files/load.py", "{{ bed_state }}/v21.stop",
+               "{{ bed_state }}/tls/ca.crt", "{{ application_hostname }}", /api/v1/projects, "{{ bed_gateway }}:443"]
+      async: 900
+      poll: 0
+      register: v21_external
+      changed_when: false
+
+    - name: Internal calls through the name edge
+      ansible.builtin.include_tasks: callers-start.yml
+      vars:
+        load_path: /projects/v21
+
+    - name: The load runs before the first restart
+      ansible.builtin.pause:
+        seconds: 5
+
+- name: V21, each instance's certificate for the name edge is renewed
+  hosts: edge
+  gather_facts: false
+  become: true
+  tasks:
+    - name: The start of each instance before the renewal
+      community.docker.docker_container_info:
+        name: edge
+      register: v21_before
+
+    - name: The certificate is removed, so that the role issues a new one
+      ansible.builtin.file:
+        path: "{{ contelys_etc }}/edge/secrets/{{ item }}"
+        state: absent
+      loop: [edge.crt, edge.key]
+
+- name: V21, the instances restart one at a time
+  hosts: edge
+  gather_facts: false
+  become: true
+  serial: 1
+  max_fail_percentage: 0
+  vars:
+    caller: "{{ groups['monitoring'] | first }}"
+  pre_tasks:
+    - name: A slow call to this instance, in flight when it stops
+      ansible.builtin.command:
+        argv: [docker, run, --rm, --network, bed-callers, --volume, "{{ hostvars[caller].bed_dir }}:/bed:ro",
+               "{{ bed_python_image }}", python3, /bed/slow.py, /bed/callers-ca.crt,
+               "{{ edge_internal_url | urlsplit('hostname') }}",
+               "{{ internal_address }}:{{ edge_internal_url | urlsplit('port') }}", /projects/slow]
+      async: 300
+      poll: 0
+      delegate_to: "{{ caller }}"
+      register: v21_slow
+      changed_when: false
+  roles:
+    - edge
+  post_tasks:
+    - name: The slow call's answer
+      ansible.builtin.async_status:
+        jid: "{{ v21_slow.ansible_job_id }}"
+      delegate_to: "{{ caller }}"
+      register: v21_slow_done
+      until: v21_slow_done.finished
+      retries: 150
+      delay: 2
+
+    - name: When the instance started again
+      ansible.builtin.shell: date -d "$(docker inspect --format '{{ '{{' }}.State.StartedAt{{ '}}' }}' edge)" +%s.%N
+      register: v21_started
+      changed_when: false
+
+    - name: The slow call, and when the instance started again
+      ansible.builtin.debug:
+        msg: "{{ v21_slow_done.stdout }}, started again at {{ v21_started.stdout }}"
+
+    - name: The slow call ended whole, and the stop waited for it
+      ansible.builtin.assert:
+        that:
+          - answer.status == 200
+          - answer.length == answer.content_length
+          - answer.content_length > 0
+          - v21_started.stdout | float > answer.end
+          - v21_started.stdout | float - answer.end < 10
+        fail_msg: "{{ answer | to_json }}, started again at {{ v21_started.stdout }}"
+      vars:
+        answer: "{{ v21_slow_done.stdout | from_json }}"
+
+- name: V21, no request failed
+  hosts: localhost
+  gather_facts: false
+  vars:
+    caller: "{{ groups['monitoring'] | first }}"
+  tasks:
+    - name: The load runs after the last restart
+      ansible.builtin.pause:
+        seconds: 5
+
+    - name: The external requests stop
+      ansible.builtin.file:
+        path: "{{ bed_state }}/v21.stop"
+        state: touch
+        mode: "0644"
+
+    - name: The external requests' answers
+      ansible.builtin.async_status:
+        jid: "{{ v21_external.ansible_job_id }}"
+      register: v21_external_done
+      until: v21_external_done.finished
+      retries: 60
+      delay: 1
+
+    - name: The internal calls stop
+      ansible.builtin.include_tasks: callers-stop.yml
+
+    - name: What each load received
+      ansible.builtin.debug:
+        msg: "external {{ v21_external_done.stdout }}, internal {{ callers_done.stdout }}"
+
+    - name: Every request and every call was answered by projects
+      ansible.builtin.assert:
+        that:
+          - (v21_external_done.stdout | from_json).keys() | list == ['202']
+          - (callers_done.stdout | from_json).keys() | list == ['202']
+        fail_msg: "external {{ v21_external_done.stdout }}, internal {{ callers_done.stdout }}"
+
+- name: V21, each instance started again
+  hosts: edge
+  gather_facts: false
+  become: true
+  tasks:
+    - name: The start of each instance after the renewal
+      community.docker.docker_container_info:
+        name: edge
+      register: v21_after
+
+    - name: It is a later start than before the renewal
+      ansible.builtin.assert:
+        that:
+          - v21_after.container.State.StartedAt > v21_before.container.State.StartedAt
+        fail_msg: "{{ v21_before.container.State.StartedAt }}, then {{ v21_after.container.State.StartedAt }}"

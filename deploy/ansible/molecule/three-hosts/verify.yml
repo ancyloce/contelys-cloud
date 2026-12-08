@@ -1,7 +1,9 @@
-# Checks what Edge's ticket 21 requires of the bed: a request through the balancer reaches the stub on
-# each host with the client's address in the PROXY protocol header, the network rules let only the
-# balancer reach the external listener, the internal name resolves to every host, and stopping the
-# Valkey primary makes Sentinel promote a replica. Then V14 (v14.yml, Edge's ticket 22).
+# Checks what Edge's ticket 21 requires of the bed: a request through the balancer reaches Edge, which
+# passes on the client's address of the PROXY protocol header, the network rules let only the balancer
+# reach the external listener, the internal name resolves to every host, and stopping the Valkey
+# primary makes Sentinel promote a replica. Then what Edge's ticket 23 requires of Edge's role
+# (edge.yml), the balancer's part when an Edge instance fails (edge-failure.yml, ticket 25), and the
+# four scenarios that need more than one host, V08, V10, V14 and V21 (scenarios.yml, ticket 24).
 - name: Through the balancer, the network rules and the internal name, from each host
   hosts: bed
   gather_facts: false
@@ -11,16 +13,16 @@
     - name: Six requests to the balancer's address on the bed's network
       ansible.builtin.command:
         argv: [curl, --silent, --show-error, --max-time, "5", --cacert, "{{ bed_dir }}/tls/ca.crt",
-               --resolve, "{{ application_hostname }}:443:{{ bed_gateway }}", "https://{{ application_hostname }}/"]
+               --resolve, "{{ application_hostname }}:443:{{ bed_gateway }}", "https://{{ application_hostname }}/api/v1/projects"]
       loop: "{{ range(6) | list }}"
       register: verify_answers
       changed_when: false
 
-    - name: Each host answered, and each saw this host's address, not the balancer's
+    - name: Each reached projects through Edge, which saw this host's address, not the balancer's
       ansible.builtin.assert:
         that:
-          - verify_answers.results | map(attribute='stdout') | map('regex_replace', '^host=| client=.*$', '') | unique | sort == groups['bed'] | sort
-          - verify_answers.results | map(attribute='stdout') | map('regex_replace', '^.* client=', '') | unique == [internal_address]
+          - verify_answers.results | map(attribute='stdout') | unique
+            == ['projects client=' ~ internal_address ~ ' forwarded=' ~ internal_address]
         fail_msg: "{{ verify_answers.results | map(attribute='stdout') | list }}"
 
     # The rules drop the connection, so it times out rather than being refused.
@@ -105,5 +107,11 @@
       retries: 30
       delay: 2
 
-- name: V14
-  ansible.builtin.import_playbook: v14.yml
+- name: Edge's role
+  ansible.builtin.import_playbook: edge.yml
+
+- name: An Edge instance fails
+  ansible.builtin.import_playbook: edge-failure.yml
+
+- name: V08, V10, V14 and V21
+  ansible.builtin.import_playbook: scenarios.yml

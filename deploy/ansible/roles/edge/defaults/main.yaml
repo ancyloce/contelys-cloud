@@ -1,3 +1,24 @@
+# What Edge needs from the installation (Edge's design, sections 02, 07 and 08; issue 12 of the phase 1
+# platform). The role firewall writes the hosts' part of these rules, and an installation's own network
+# rules must allow the same:
+#
+#   from                                          to                                   port
+#   the load balancer, load_balancer_addresses    the external listener of every host  edge_external_port, 9443
+#   the hosts of every deployable that calls      the internal listener of every host  the port of edge_internal_url, 9444
+#   another, of Keycloak and of the monitoring
+#   every Edge host                               Identity's and Keycloak's listeners  identity_port, keycloak_port
+#   every Edge host                               the domain services' listeners       each deployable's port
+#   every Edge host                               Valkey and Sentinel                  valkey_port
+#   the host itself alone                         the control listener                 edge_control_port, 9090, on 127.0.0.1
+#   nothing                                       the loopback listener                9080, not published
+#
+# The internal DNS name edge, the host of edge_internal_url, resolves to every Edge host, and an
+# instance that the restart takes out leaves it (ADR 0035). Its answers live no longer than the restart
+# waits before it drains the instance. The load balancer passes TCP through without ending TLS, sends
+# the client address in a PROXY protocol header, checks each instance's external listener, and takes
+# one instance out of service on request. The collector of the host receives Edge's spans at
+# host.docker.internal:4318, the gateway of Docker's default bridge.
+
 # The deployables that Edge routes to, each by the group whose hosts run it and the port that those
 # hosts publish. Edge's own entry is its internal listener, as in the single-VM profile's instances
 # file.
@@ -5,6 +26,33 @@ edge_upstreams:
   - {group: edge, port: "{{ edge_internal_url | urlsplit('port') }}"}
   - {group: identity, port: "{{ identity_port }}"}
   - {group: keycloak, port: "{{ keycloak_port }}"}
+
+# Edge's image, by the digest that the version manifest pins.
+edge_image: "{{ contelys_registry }}/edge@{{ contelys_manifest.deployables.edge.digest }}"
+# What the role writes for Edge on each host: the renderer's inputs and secrets, and the rendered files
+# that the instance mounts.
+edge_etc: "{{ contelys_etc }}/edge"
+# The user of Edge's image, apisix, which alone reads the secrets and the rendered files.
+edge_user: "636"
+# Edge's renderer, the route fragments and the OpenAPI contracts, as the tooling image in which the
+# playbooks run carries them (ADR 0058). Each host runs the renderer, whose trial load starts a
+# throwaway Edge through the host's own Docker engine (Edge ADR 0004).
+edge_renderer: /usr/local/bin/edge
+edge_fragments: "{{ contelys_set }}/fragments"
+edge_contracts: "{{ contelys_set }}/contracts"
+# The container's stop timeout, above nginx's worker_shutdown_timeout of 120 s in Edge's defaults
+# file, so that Docker outlasts the drain of the requests in flight (Edge's design, section 08).
+edge_stop_timeout: 125
+# How long the role waits for an instance to answer on its control listener after a start.
+edge_start_retries: 60
+# How long, in seconds, the draining of a deployable's instance waits for each Edge instance's active
+# checks to find it healthy again (tasks/weight.yaml).
+edge_health_retries: 60
+# The restart procedure (Edge's design, section 08) needs three values of the inventory, which have
+# no default: edge_take_out_command and edge_return_command, the operator's commands that take an
+# instance out of the load balancer and the internal DNS name and return it, each an argument list
+# run on the control node with the instance's inventory name appended, and edge_dns_ttl, the
+# lifetime in seconds of the internal DNS name's answers, which the procedure waits out.
 
 # Edge's Docker network. Its subnet is fixed, so that the proxy that follows the Valkey primary has a
 # fixed address, the one that Edge's instances file lists under valkey (Edge's design, sections 03 and
@@ -22,3 +70,9 @@ edge_valkey_proxy_image: "{{ contelys_manifest.infrastructure.haproxy.image }}@{
 edge_valkey_proxy_uid: "99"
 edge_valkey_proxy_user: edge-proxy
 edge_valkey_proxy_etc: "{{ contelys_etc }}/edge/valkey-proxy"
+
+# Where the monitoring hosts keep the alert rules that Prometheus loads, the targets that the
+# blackbox_exporter probes, and the exporter's modules (issue 19 of the phase 1 platform; ADR 0066),
+# and Edge's alert rules, as the tooling image carries them.
+edge_prometheus_etc: "{{ contelys_etc }}/prometheus"
+edge_rules: "{{ contelys_set }}/alerts/edge.rules.yaml"

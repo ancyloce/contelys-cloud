@@ -1,0 +1,324 @@
+# What starts an Edge instance again, and what does not (Edge's design, sections 03 and 08, Edge's
+# ticket 24), each through one run of Edge's role on every host, one at a time (edge-run.yml):
+#
+# 1. A new configuration revision that changes only another deployable's routes restarts no
+#    instance, and every instance confirms the revision.
+# 2. A new version of Edge's image restarts every instance by the procedure.
+# 3. A change to the rendered config.yaml does too: the renderer of a next version, whose defaults
+#    differ in one value, renders it (bed.sh causes builds it as BED_NEXT_RENDERER).
+# 4. A secret that a secret manager's agent rotates outside Ansible: the role renders from the files
+#    that the agent filled, and restarts every instance. The fourth cause, a certificate renewal, is
+#    V21's (v21.yml).
+# 5. An instance that does not become ready stops the procedure, out of service, and the other
+#    instances keep serving. The next run returns it, although it starts no instance again.
+#
+# Each part leaves the bed as it found it, but for the application certificate, which stays rotated:
+# the bed's own copy, which the inventory reads, takes the rotated one's place.
+- name: Routes only, a second route in the fragment and contract of projects
+  hosts: localhost
+  gather_facts: false
+  vars:
+    files: [fragments/projects/route-fragment.yaml, contracts/projects/openapi.yaml]
+  tasks:
+    - name: The fragment and contract as the bed wrote them
+      ansible.builtin.slurp:
+        src: "{{ bed_state }}/edge/{{ item }}"
+      loop: "{{ files }}"
+      register: causes_routes
+
+    - name: Projects' fragment and contract gain a route
+      ansible.builtin.copy:
+        dest: "{{ bed_state }}/edge/{{ item.0 }}"
+        content: "{{ item.1.content | b64decode ~ item.2 }}"
+        mode: "0644"
+      loop: "{{ files | zip(causes_routes.results, [fragment, contract]) | list }}"
+      loop_control:
+        label: "{{ item.0 }}"
+      vars:
+        fragment: |2
+            - paths: [/api/v1/projects/next]
+              methods: [GET]
+              auth: anonymous
+              traffic: authentication
+        contract: |2
+            /api/v1/projects/next:
+              get: {responses: {"200": {description: OK}}}
+
+- name: Routes only, the new revision
+  ansible.builtin.import_playbook: edge-run.yml
+  vars:
+    contelys_revision: "{{ lookup('ansible.builtin.env', 'BED_REVISION') | default('bed', true) }}-routes"
+    causes_restarts: false
+
+- name: Routes only, the new route answers through the balancer, and the old revision returns
+  hosts: localhost
+  gather_facts: false
+  vars:
+    files: [fragments/projects/route-fragment.yaml, contracts/projects/openapi.yaml]
+  tasks:
+    - name: The new route answers
+      ansible.builtin.command:
+        argv: [curl, --silent, --show-error, --max-time, "5", --cacert, "{{ bed_state }}/tls/ca.crt",
+               --resolve, "{{ application_hostname }}:443:{{ bed_gateway }}", --write-out, " %{http_code}",
+               "https://{{ application_hostname }}/api/v1/projects/next"]
+      register: causes_next
+      changed_when: false
+      failed_when: causes_next.stdout is not search(' 202$')
+
+    - name: Projects' fragment and contract as the bed wrote them
+      ansible.builtin.copy:
+        dest: "{{ bed_state }}/edge/{{ item.0 }}"
+        content: "{{ item.1.content | b64decode }}"
+        mode: "0644"
+      loop: "{{ files | zip(causes_routes.results) | list }}"
+      loop_control:
+        label: "{{ item.0 }}"
+
+- name: Routes only, the old revision
+  ansible.builtin.import_playbook: edge-run.yml
+  vars:
+    causes_restarts: false
+
+- name: A new image, built on each host from the pinned one
+  hosts: edge
+  gather_facts: false
+  become: true
+  tasks:
+    - name: The next image differs from the pinned one in a label alone
+      ansible.builtin.command:
+        argv: [docker, build, --quiet, --tag, contelys-bed/edge:next, -]
+        stdin: |
+          FROM {{ contelys_registry }}/edge@{{ contelys_manifest.deployables.edge.digest }}
+          LABEL org.contelys.bed=next
+      changed_when: true
+
+- name: A new image, every instance restarts
+  ansible.builtin.import_playbook: edge-run.yml
+  vars:
+    edge_image: contelys-bed/edge:next
+    causes_restarts: true
+
+- name: A new image, the pinned image returns
+  ansible.builtin.import_playbook: edge-run.yml
+  vars:
+    causes_restarts: true
+
+- name: A new config.yaml, every instance restarts
+  ansible.builtin.import_playbook: edge-run.yml
+  vars:
+    edge_renderer: "{{ lookup('ansible.builtin.env', 'BED_NEXT_RENDERER') }}"
+    causes_restarts: true
+
+- name: A new config.yaml, the current one returns
+  ansible.builtin.import_playbook: edge-run.yml
+  vars:
+    causes_restarts: true
+
+- name: A rotated secret, issued by the bed's authority
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: A new certificate and key of the application hostname
+      ansible.builtin.shell:
+        cmd: >-
+          openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN={{ application_hostname }}
+          -addext subjectAltName=DNS:{{ application_hostname }} -keyout rotated.key -out rotated.csr &&
+          openssl x509 -req -in rotated.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 90
+          -copy_extensions copyall -out rotated.crt && rm rotated.csr
+        chdir: "{{ bed_state }}/tls"
+      changed_when: true
+
+- name: A rotated secret, which a secret manager's agent writes into Edge's files on each host
+  hosts: edge
+  gather_facts: false
+  become: true
+  tasks:
+    - name: The agent writes the certificate and key
+      ansible.builtin.copy:
+        src: "{{ bed_state }}/tls/rotated.{{ item }}"
+        dest: "{{ contelys_etc }}/edge/secrets/application.{{ item }}"
+        owner: "{{ edge_user | default('636') }}"
+        group: root
+        mode: "0400"
+      loop: [crt, key]
+
+- name: A rotated secret, every instance renders from the agent's files and restarts
+  ansible.builtin.import_playbook: edge-run.yml
+  vars:
+    edge_application_certificate: null
+    edge_application_key: null
+    causes_restarts: true
+
+- name: A rotated secret, Edge presents it, and the bed's inventory takes it over
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: The certificate that the balancer's connection meets
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail &&
+          openssl s_client -connect {{ bed_gateway }}:443 -servername {{ application_hostname }} < /dev/null 2> /dev/null
+          | openssl x509 -noout -fingerprint -sha256
+        executable: /bin/bash
+      register: causes_presented
+      changed_when: false
+
+    - name: The rotated certificate
+      ansible.builtin.command:
+        argv: [openssl, x509, -noout, -fingerprint, -sha256, -in, "{{ bed_state }}/tls/rotated.crt"]
+      register: causes_rotated
+      changed_when: false
+
+    - name: Edge presents the rotated certificate
+      ansible.builtin.assert:
+        that: causes_presented.stdout == causes_rotated.stdout
+        fail_msg: "{{ causes_presented.stdout }}, rotated {{ causes_rotated.stdout }}"
+
+    - name: The bed's own copy takes the rotated one's place
+      ansible.builtin.command:
+        argv: [mv, --force, "{{ bed_state }}/tls/rotated.{{ item }}", "{{ bed_state }}/tls/application.{{ item }}"]
+      loop: [crt, key]
+      changed_when: true
+
+- name: A rotated secret, the inventory's copy is the same and restarts nothing
+  ansible.builtin.import_playbook: edge-run.yml
+  vars:
+    causes_restarts: false
+
+- name: An instance that does not become ready stops the procedure
+  hosts: localhost
+  gather_facts: false
+  vars:
+    failing: "{{ (groups['edge'] | sort)[1] }}"
+    last: "{{ (groups['edge'] | sort)[2] }}"
+    show_stat: [bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/19999 && echo "show stat" >&3 && cat <&3']
+  tasks:
+    - name: The last host's instance before the run
+      community.docker.docker_container_info:
+        name: edge
+      delegate_to: "{{ last }}"
+      become: true
+      register: causes_last_before
+
+    - name: The failing host's certificate for the name edge is removed, so that the run renews it
+      ansible.builtin.file:
+        path: "{{ contelys_etc }}/edge/secrets/{{ item }}"
+        state: absent
+      loop: [edge.crt, edge.key]
+      delegate_to: "{{ failing }}"
+      become: true
+
+    # Before Docker's address translation, so that neither the published port nor Docker's proxy
+    # passes them on.
+    - name: The failing host drops its connections to the instance's control listener
+      ansible.builtin.command:
+        argv: [nft, -f, "-"]
+        stdin: |
+          table inet bed-not-ready {
+            chain output {
+              type filter hook output priority -400;
+              ip daddr 127.0.0.1 tcp dport {{ edge_control_port }} drop
+            }
+          }
+      delegate_to: "{{ failing }}"
+      become: true
+      changed_when: true
+
+    - name: The run, which must fail
+      ansible.builtin.command:
+        argv: "{{ ['ansible-playbook'] + ansible_inventory_sources | map('regex_replace', '^', '--inventory=') | list
+                  + [playbook_dir ~ '/edge-not-ready.yml'] }}"
+      register: causes_not_ready
+      changed_when: true
+      failed_when: causes_not_ready.rc == 0
+
+    - name: The failing host reaches the control listener again
+      ansible.builtin.command:
+        argv: [nft, delete, table, inet, bed-not-ready]
+      delegate_to: "{{ failing }}"
+      become: true
+      changed_when: true
+
+    - name: The balancer's state of each instance
+      ansible.builtin.command:
+        argv: "{{ show_stat }}"
+      register: causes_balancer
+      changed_when: false
+
+    - name: The internal name's addresses
+      ansible.builtin.slurp:
+        src: "{{ bed_state }}/dns/edge.hosts"
+      register: causes_name
+
+    - name: The last host's instance after the run
+      community.docker.docker_container_info:
+        name: edge
+      delegate_to: "{{ last }}"
+      become: true
+      register: causes_last_after
+
+    - name: The run stopped at the failing host, before the last host's turn
+      ansible.builtin.assert:
+        that:
+          - "('fatal: [' ~ failing ~ ']') in causes_not_ready.stdout"
+          - causes_last_after.container.State.StartedAt == causes_last_before.container.State.StartedAt
+        fail_msg: "{{ causes_not_ready.stdout_lines[-12:] | join(' / ') }}"
+
+    - name: The failing instance is out of the balancer, and the others are in it
+      ansible.builtin.assert:
+        that: state == ('MAINT' if item == failing else 'UP')
+        fail_msg: "{{ item }}: {{ state }}"
+      loop: "{{ groups['edge'] | sort }}"
+      vars:
+        state: "{{ (causes_balancer.stdout_lines | select('match', '^edge,' ~ item ~ ',') | first).split(',')[17] }}"
+
+    - name: The failing instance is out of the internal name, and the others are in it
+      ansible.builtin.assert:
+        that: (names is search('# ' ~ item ~ '$', multiline=true)) == (item != failing)
+        fail_msg: "{{ names }}"
+      loop: "{{ groups['edge'] | sort }}"
+      vars:
+        names: "{{ causes_name.content | b64decode }}"
+
+    - name: Every request through the balancer reaches another instance
+      ansible.builtin.command:
+        argv: [curl, --silent, --show-error, --max-time, "5", --cacert, "{{ bed_state }}/tls/ca.crt",
+               --resolve, "{{ application_hostname }}:443:{{ bed_gateway }}", --write-out, " %{http_code}",
+               "https://{{ application_hostname }}/api/v1/projects"]
+      loop: "{{ range(3 * groups['edge'] | length) | list }}"
+      register: causes_others
+      changed_when: false
+      failed_when: causes_others.stdout is not search(' 202$')
+
+- name: An instance that does not become ready, which the next run returns without a restart
+  ansible.builtin.import_playbook: edge-run.yml
+  vars:
+    causes_restarts: false
+
+- name: Every instance is in the balancer and the internal name again
+  hosts: localhost
+  gather_facts: false
+  vars:
+    show_stat: [bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/19999 && echo "show stat" >&3 && cat <&3']
+  tasks:
+    - name: The balancer finds every instance up
+      ansible.builtin.command:
+        argv: "{{ show_stat }}"
+      register: causes_balancer
+      until: >-
+        causes_balancer.stdout_lines | select('match', '^edge,edge-') | map('split', ',')
+        | map(attribute=17) | unique == ['UP']
+      retries: 30
+      delay: 1
+      changed_when: false
+
+    - name: The internal name's addresses
+      ansible.builtin.slurp:
+        src: "{{ bed_state }}/dns/edge.hosts"
+      register: causes_name
+
+    - name: The internal name names every instance
+      ansible.builtin.assert:
+        that: causes_name.content | b64decode is search('# ' ~ item ~ '$', multiline=true)
+        fail_msg: "{{ causes_name.content | b64decode }}"
+      loop: "{{ groups['edge'] | sort }}"

@@ -119,8 +119,17 @@
     driver_options:
       com.docker.network.bridge.name: "{{ contelys_bridges.identity }}"
 
-- name: Identity runs
-  community.docker.docker_container:
+# A running instance that this run starts again drains first (Edge's design, section 07, ticket 24
+# of Edge's plan): the same task in check mode tells whether this run starts it again, and Edge's role
+# gives it the weight 0 on every Edge instance before it stops, and the weight 1 once it is ready, when
+# every Edge instance's checks find it healthy (tasks/weight.yaml of Edge's role).
+- name: The instance that runs now
+  community.docker.docker_container_info:
+    name: identity
+  register: identity_running
+
+- name: Whether this run starts the running instance again
+  community.docker.docker_container: &identity_container
     name: identity
     image: "{{ identity_image }}"
     state: started
@@ -135,8 +144,24 @@
       - "{{ identity_etc }}:/etc/identity:ro"
     labels:
       contelys.inputs: "{{ identity_inputs.stdout }}"
-    # Identity ends its requests within 10 s and then sends its last spans for up to 5 s.
-    stop_timeout: 20
+    # Identity answers its requests in flight within the wait of the shared service library's
+    # template, 10 s today and 120 s once ticket 16 of the library raises it (Q86 of Edge's plan),
+    # and then sends its last spans for up to 5 s. The stop timeout outlasts both (Q88).
+    stop_timeout: 130
+  check_mode: true
+  register: identity_planned
+
+- name: Every Edge instance stops sending this instance calls
+  ansible.builtin.include_role:
+    name: edge
+    tasks_from: weight
+  vars:
+    edge_weight_group: identity
+    edge_weight: 0
+  when: identity_running.exists and identity_planned.changed
+
+- name: Identity runs
+  community.docker.docker_container: *identity_container
 
 # The image's health check asks the readiness endpoint, so a host is done once its instance can decide
 # admission, before the next host's instance starts again.
@@ -147,3 +172,12 @@
   until: identity_state.container.State.Health.Status == 'healthy'
   retries: 40
   delay: 3
+
+- name: Every Edge instance sends it calls again once its checks find it healthy
+  ansible.builtin.include_role:
+    name: edge
+    tasks_from: weight
+  vars:
+    edge_weight_group: identity
+    edge_weight: 1
+  when: identity_running.exists and identity_planned.changed

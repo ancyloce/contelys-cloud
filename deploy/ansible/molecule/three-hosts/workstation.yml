@@ -1,9 +1,10 @@
 # The bed's parts on the workstation: a throwaway certificate authority with the certificates that
-# the bed's TLS listeners present, the passwords of Valkey's users, the test load balancer and the test
-# DNS server, which neither Edge nor the product ships. prepare.yml runs it before the hosts install
-# their packages, which they resolve through that DNS server, and converge.yml runs it again. A run
-# leaves an instance that bed.sh drain took out of service out of the balancer and the internal name
-# until bed.sh ready returns it.
+# the bed's TLS listeners present, the passwords of Valkey's users, the route fragment and contract
+# of the bed's domain service projects, the test load balancer and the test DNS server, which
+# neither Edge nor the product ships. prepare.yml runs it before the hosts install their packages,
+# which they resolve through that DNS server, and converge.yml runs it again. A run leaves an
+# instance that bed.sh drain took out of service out of the balancer and the internal name until
+# bed.sh ready returns it.
 - name: The bed's parts on the workstation
   hosts: localhost
   gather_facts: false
@@ -15,7 +16,7 @@
         path: "{{ bed_state }}/{{ item }}"
         state: directory
         mode: "0700"
-      loop: [., tls, dns]
+      loop: [., tls, dns, edge/fragments/projects, edge/contracts/projects]
 
     - name: The certificate authority, which lives as long as the bed
       ansible.builtin.command:
@@ -26,9 +27,9 @@
         creates: ca.crt
 
     # Every Valkey instance presents the one name valkey, which Edge checks (Edge's design, section
-    # 05), and its address, which a replica and Sentinel connect to. Each stub presents the two
-    # public hostnames, as Edge's external listener does.
-    - name: Each host's certificates for Valkey and for the stub
+    # 05), and its address, which a replica and Sentinel connect to. Each stub of projects presents
+    # the name projects, which Edge checks (section 07).
+    - name: Each host's certificates for Valkey and for the stub of projects
       ansible.builtin.shell:
         cmd: >-
           openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN={{ common_name }}
@@ -45,10 +46,53 @@
         certificates:
           valkey: {cn: valkey, names: "DNS:valkey,IP:{{ hostvars[item.0].internal_address }}"}
           projects: {cn: projects, names: "DNS:projects"}
-          stub: {cn: "{{ application_hostname }}", names: "DNS:{{ application_hostname }},DNS:{{ authentication_hostname }}"}
-      loop: "{{ groups['bed'] | product(['valkey', 'stub', 'projects']) | list }}"
+      loop: "{{ groups['bed'] | product(['valkey', 'projects']) | list }}"
       loop_control:
         label: "{{ item.0 }}-{{ item.1 }}"
+
+    # The certificate of each public hostname, which names it, as an operator supplies it to Edge's
+    # role from a public authority (Edge's design, section 03).
+    - name: The certificates of the two public hostnames
+      ansible.builtin.shell:
+        cmd: >-
+          openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN={{ item.name }}
+          -addext subjectAltName=DNS:{{ item.name }} -keyout {{ item.file }}.key -out {{ item.file }}.csr &&
+          openssl x509 -req -in {{ item.file }}.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 90
+          -copy_extensions copyall -out {{ item.file }}.crt && rm {{ item.file }}.csr
+        chdir: "{{ bed_state }}/tls"
+        creates: "{{ item.file }}.crt"
+      loop:
+        - {file: application, name: "{{ application_hostname }}"}
+        - {file: authentication, name: "{{ authentication_hostname }}"}
+      loop_control:
+        label: "{{ item.file }}"
+
+    # The set's fragments and contracts, which the tooling image carries, as the bed's one domain
+    # service needs them. Its one route is anonymous and of the class authentication, whose shared
+    # limit counts each client address (Edge's design, section 05), so that V08 and V14 spend its
+    # budget from one address.
+    - name: The route fragment and the contract of projects
+      ansible.builtin.copy:
+        dest: "{{ bed_state }}/edge/{{ item.dest }}"
+        content: "{{ item.content }}"
+        mode: "0644"
+      loop:
+        - dest: fragments/projects/route-fragment.yaml
+          content: |
+            routes:
+              - paths: [/api/v1/projects]
+                methods: [GET]
+                auth: anonymous
+                traffic: authentication
+        - dest: contracts/projects/openapi.yaml
+          content: |
+            openapi: 3.0.3
+            info: {title: projects, version: 1.0.0}
+            paths:
+              /api/v1/projects:
+                get: {responses: {"200": {description: OK}}}
+      loop_control:
+        label: "{{ item.dest }}"
 
     - name: The passwords of Valkey's users, edge for Edge's limiter, edge-proxy for the proxy's checks, replica and sentinel
       ansible.builtin.copy:

@@ -1,6 +1,7 @@
-# Edge's three-host test bed (Edge's ticket 21): three VMs under libvirt, each running a stub of
-# Edge's external listener and one Valkey instance with its Sentinel, behind a test load balancer and
-# a test DNS server that run on the workstation. bed.sh drives it; its header lists the commands.
+# Edge's three-host test bed (Edge's ticket 21): three VMs under libvirt, each running Edge from the
+# shipped role edge (Edge's ticket 23), a stub of the domain service projects, and one Valkey instance
+# with its Sentinel, behind a test load balancer and a test DNS server that run on the workstation.
+# bed.sh drives it; its header lists the commands.
 #
 # The workstation needs KVM, libvirt with virt-install, Docker, and Molecule with ansible-core (X17
 # of Edge's plan). The bed is deployment code of the parent repository, not one of Edge's test seams:
@@ -20,12 +21,15 @@ driver:
     managed: true
 
 platforms:
-  - {name: edge-1, address: 10.20.0.11, mac: "52:54:00:20:00:11", memory: 2048, cpus: 2, groups: [bed, edge, valkey, projects]}
+  - {name: edge-1, address: 10.20.0.11, mac: "52:54:00:20:00:11", memory: 2048, cpus: 2, groups: [bed, edge, valkey, projects, monitoring]}
   - {name: edge-2, address: 10.20.0.12, mac: "52:54:00:20:00:12", memory: 2048, cpus: 2, groups: [bed, edge, valkey, projects]}
   - {name: edge-3, address: 10.20.0.13, mac: "52:54:00:20:00:13", memory: 2048, cpus: 2, groups: [bed, edge, valkey, projects]}
 
 provisioner:
   name: ansible
+  # bed.sh scenarios and bed.sh causes run their playbook in the place of verify.yml.
+  playbooks:
+    verify: ${BED_VERIFY:-verify.yml}
   # The shipped roles, which the bed's plays call.
   env:
     ANSIBLE_ROLES_PATH: ${MOLECULE_PROJECT_DIRECTORY}/roles
@@ -36,14 +40,18 @@ provisioner:
     group_vars:
       all:
         # The roles' checks of the tooling image: the bed takes the tested set from this checkout,
-        # with its version manifest, and the installation's authority from its own files.
-        contelys_revision: bed
+        # with its version manifest, and the installation's authority from its own files. A run with
+        # BED_REVISION distributes another configuration revision, as a new tested set would.
+        contelys_revision: "{{ lookup('ansible.builtin.env', 'BED_REVISION') | default('bed', true) }}"
         contelys_registry: ghcr.io/ancyloce
         contelys_tooling_image: none
         contelys_set: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/../.."
         contelys_inventory: "{{ bed_state }}/tls"
         application_hostname: app.contelys.test
         authentication_hostname: auth.contelys.test
+        # The bed's stand-in for `tooling sign`, which issues Edge's certificate for the name edge
+        # from the bed's authority (the role certificate).
+        contelys_tooling_command: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/files/tooling"
         # The workstation's files of the bed: its certificate authority, the passwords, and the
         # configurations of the balancer and of the DNS server.
         bed_state: "{{ lookup('ansible.builtin.env', 'BED_STATE') }}"
@@ -58,25 +66,40 @@ provisioner:
         edge_valkey_proxy_user: edge-proxy
         # Each host's files of the bed, beside the installation's.
         bed_dir: "{{ contelys_etc }}/bed"
-        # The external listener's port, which the stubs publish as Edge will.
-        bed_external_port: 9443
+        # Edge's external listener, which only the balancer reaches, and its control listener on each
+        # host's loopback address. The role contelys has the same defaults; the checks, which run no
+        # role, read these.
+        bed_external_port: "{{ edge_external_port }}"
+        edge_external_port: 9443
+        edge_control_port: 9090
         bed_valkey_port: "{{ valkey_port }}"
         bed_sentinel_port: 26379
         # Valkey's image, as the version manifest pins it.
         bed_valkey_image: "{{ contelys_manifest.infrastructure.valkey.image }}@{{ contelys_manifest.infrastructure.valkey.digest }}"
-        # Edge, for V14 (bed-edge.yml): its image as the manifest pins it, the renderer of that
-        # version that bed.sh builds, its external listener on each host's loopback address, its one
-        # upstream, a stub of projects on every host, and the per-caller budget of projects' routes.
-        bed_edge_image: "{{ contelys_registry }}/edge@{{ contelys_manifest.deployables.edge.digest }}"
-        bed_edge_renderer: "{{ bed_state }}/edge-render-{{ contelys_manifest.deployables.edge.version }}"
-        bed_edge_port: 19443
+        # Edge, from the shipped role edge, as an operator's inventory gives it: the renderer that
+        # bed.sh builds in place of the tooling image's, the route fragment and contract of projects,
+        # the bed's one domain service, in place of the set's, the certificates of the two public
+        # hostnames from the bed's authority, and the balancer's address. Projects is a stub on every
+        # host.
+        edge_renderer: "{{ lookup('ansible.builtin.env', 'BED_EDGE_RENDERER') }}"
+        edge_fragments: "{{ bed_state }}/edge/fragments"
+        edge_contracts: "{{ bed_state }}/edge/contracts"
+        edge_rules: "{{ contelys_set }}/platform/edge/alerts/edge.rules.yaml"
+        load_balancer_addresses: ["{{ bed_gateway }}"]
+        edge_valkey_password: "{{ lookup('ansible.builtin.file', bed_state ~ '/valkey-edge.password') }}"
+        edge_application_certificate: "{{ lookup('ansible.builtin.file', bed_state ~ '/tls/application.crt') }}"
+        edge_application_key: "{{ lookup('ansible.builtin.file', bed_state ~ '/tls/application.key') }}"
+        edge_authentication_certificate: "{{ lookup('ansible.builtin.file', bed_state ~ '/tls/authentication.crt') }}"
+        edge_authentication_key: "{{ lookup('ansible.builtin.file', bed_state ~ '/tls/authentication.key') }}"
         bed_projects_port: 9501
-        bed_v14_budget: 6
-        # One request of a caller to the Edge instance on the host that runs it.
-        bed_edge_request: [curl, --silent, --output, /dev/null, --write-out, "%{http_code}", --max-time, "5",
-                           --cacert, "{{ bed_dir }}/tls/ca.crt",
-                           --resolve, "{{ application_hostname }}:{{ bed_edge_port }}:127.0.0.1",
-                           "https://{{ application_hostname }}:{{ bed_edge_port }}/api/v1/projects"]
+        # Each Edge instance's external listener, as the balancer reaches it, for spend.py.
+        bed_edge_listeners: "{{ groups['edge'] | map('extract', hostvars, 'internal_address') | product([':' ~ edge_external_port]) | map('join') | list }}"
+        # The rendered routes of an instance, which only root and Edge read.
+        bed_edge_routes: "{{ contelys_etc }}/edge/rendered/{{ internal_address }}/apisix.yaml"
+        # spend.py, which sends requests to Edge's instances from the workstation, the balancer's
+        # address, each behind a PROXY protocol header that names the client.
+        bed_spend: ["{{ ansible_playbook_python }}", "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/files/spend.py",
+                    "{{ bed_state }}/tls/ca.crt", "{{ application_hostname }}", /api/v1/projects]
         # INFO replication of the host's own Valkey, as the proxy's user, which may run INFO.
         bed_valkey_replication: [docker, exec, valkey, valkey-cli, --tls, --cacert, /etc/bed/tls/ca.crt, -p, "{{ bed_valkey_port }}",
                                  --user, "{{ edge_valkey_proxy_user }}", --pass, "{{ edge_valkey_proxy_password }}",
@@ -90,19 +113,27 @@ provisioner:
         edge_valkey_proxy_password: "{{ lookup('ansible.builtin.file', bed_state ~ '/valkey-edge-proxy.password') }}"
         # The stub of Edge's external listener, whose image also runs the bed's DNS lookups.
         bed_stub_image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+        # The image of V21's internal calls, which run as a deployable's do, in a container.
+        bed_python_image: python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
         # The lifetime of the internal name's answers, in seconds. The DNS server rereads its hosts
         # file every second, so a drained instance leaves every cache within bed_dns_ttl + 1 s.
         bed_dns_ttl: 5
-        # The network rules, written by the shipped role firewall: only the balancer reaches the
-        # external listener, only the bed's hosts reach Valkey and Sentinel, and only Edge reaches the
-        # stub of projects. A value of
-        # contelys_bridges replaces the role's whole default, so it names edge again.
+        # Edge's restart procedure takes an instance out of the bed's balancer and DNS name, and
+        # returns it, with bed.sh, the bed's reference of the operator's commands.
+        edge_take_out_command: ["{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/bed.sh", drain]
+        edge_return_command: ["{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/bed.sh", ready]
+        edge_dns_ttl: "{{ bed_dns_ttl }}"
+        # The network rules, written by the shipped role firewall: only the balancer reaches Edge's
+        # external listener, only the monitoring host its internal listener, only the bed's hosts
+        # reach Valkey and Sentinel, and only Edge reaches the stub of projects. A value of
+        # contelys_bridges replaces the role's whole default, so it names edge and monitoring again.
         contelys_bridges:
           edge: ct-edge
           valkey: ct-valkey
-          balancer: ct-balancer
+          monitoring: ct-monitoring
         firewall_ports:
-          - {group: edge, port: "{{ bed_external_port }}", clients: [balancer]}
+          - {group: edge, port: "{{ edge_external_port }}", clients: [], addresses: "{{ load_balancer_addresses }}"}
+          - {group: edge, port: "{{ edge_internal_url | urlsplit('port') }}", clients: [monitoring]}
           - {group: valkey, port: "{{ bed_valkey_port }}", clients: [edge, valkey]}
           - {group: valkey, port: "{{ bed_sentinel_port }}", clients: [edge, valkey]}
           - {group: projects, port: "{{ bed_projects_port }}", clients: [edge]}
@@ -110,15 +141,6 @@ provisioner:
       # holds as ansible_host.
       bed:
         internal_address: "{{ ansible_host }}"
-    # The balancer, at the bed network's gateway, which the network rules admit. No play runs on it.
-    hosts:
-      all:
-        children:
-          balancer:
-            hosts:
-              balancer:
-                ansible_connection: local
-                internal_address: "{{ bed_gateway }}"
 
 verifier:
   name: ansible

@@ -17,7 +17,7 @@
 
 - name: The operator's machine issues a certificate unless the one in place stays
   ansible.builtin.command:
-    argv: [/usr/local/bin/tooling, sign, "{{ certificate_name }}"]
+    argv: ["{{ contelys_tooling_command }}", sign, "{{ certificate_name }}"]
     stdin: "{{ certificate_current.content | default('') | b64decode }}"
   delegate_to: localhost
   become: false

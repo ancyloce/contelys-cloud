@@ -1,0 +1,218 @@
+# Checks what Edge's ticket 23 requires of the role edge on the bed: each instance applied the revision
+# that the role distributed, from the image that the manifest pins; its rendered routes are Edge's
+# alone; its control listener answers on the host's loopback address and nowhere else; its external
+# listener refuses a connection without the balancer's PROXY protocol header, and takes the client
+# address from that header in the place of a client's X-Forwarded-For; the balancer finds every
+# instance up; and the monitoring host's probe targets list every instance, with the revision that the
+# role distributed.
+- name: Each Edge instance
+  hosts: edge
+  gather_facts: false
+  become: true
+  vars:
+    edge_dir: "{{ contelys_etc }}/edge"
+    internal_port: "{{ edge_internal_url | urlsplit('port') }}"
+    # One request from the workstation, the balancer's address, to this instance's external listener.
+    direct: [curl, --silent, --show-error, --max-time, "5", --cacert, "{{ bed_state }}/tls/ca.crt",
+             --resolve, "{{ application_hostname }}:{{ edge_external_port }}:{{ internal_address }}"]
+    url: "https://{{ application_hostname }}:{{ edge_external_port }}/api/v1/projects"
+  tasks:
+    - name: The revision and digest that the instance applied, confirmed again
+      ansible.builtin.command:
+        argv: ["{{ edge_dir }}/bin/edge", confirm, "--out={{ edge_dir }}/rendered", "--instance={{ internal_address }}",
+               "--revision={{ contelys_revision }}", "--internal=127.0.0.1:{{ internal_port }}",
+               "--control=127.0.0.1:{{ edge_control_port }}", "--secrets={{ edge_dir }}/secrets"]
+      register: edge_check_confirmed
+      changed_when: false
+
+    - name: The container
+      community.docker.docker_container_info:
+        name: edge
+      register: edge_check_container
+
+    - name: It runs the image that the manifest pins
+      ansible.builtin.assert:
+        that:
+          - edge_check_container.container.Config.Image
+            == contelys_registry ~ '/edge@' ~ contelys_manifest.deployables.edge.digest
+        fail_msg: "{{ edge_check_container.container.Config.Image }}"
+
+    - name: What the instance applied and runs
+      ansible.builtin.debug:
+        msg: "{{ edge_check_confirmed.stdout }}, image {{ edge_check_container.container.Config.Image }}"
+
+    - name: The rendered files and the secrets
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ edge_dir }}/rendered"
+        - "{{ edge_dir }}/rendered/{{ internal_address }}"
+        - "{{ edge_dir }}/rendered/{{ internal_address }}/apisix.yaml"
+        - "{{ edge_dir }}/rendered/config.yaml"
+        - "{{ edge_dir }}/secrets"
+      register: edge_check_files
+
+    - name: Only Edge's user reads them
+      ansible.builtin.assert:
+        that:
+          - edge_check_files.results | map(attribute='stat.uid') | unique == [636]
+          - edge_check_files.results | map(attribute='stat.mode') | list == ['0700', '0700', '0600', '0644', '0700']
+        fail_msg: "{{ edge_check_files.results | map(attribute='stat.mode') | list }} {{ edge_check_files.results | map(attribute='stat.uid') | list }}"
+
+    # /proc/net/tcp names each listening socket (state 0A) by its address and port in hexadecimal:
+    # 00000000 is every address of the container, 0100007F its loopback address.
+    - name: The instance's listening sockets
+      ansible.builtin.command:
+        argv: [docker, exec, edge, cat, /proc/net/tcp]
+      register: edge_check_sockets
+      changed_when: false
+
+    - name: The PROXY protocol, internal and control listeners bind every address, the loopback listener its own
+      ansible.builtin.assert:
+        that:
+          - "'00000000:24E3' in listening"
+          - "'00000000:24E4' in listening"
+          - "'00000000:2382' in listening"
+          - listening | select('match', '^[0-9A-F]{8}:2378$') | unique | list == ['0100007F:2378']
+        fail_msg: "{{ listening | unique | list }}"
+      vars:
+        listening: "{{ edge_check_sockets.stdout_lines[1:] | map('split') | selectattr('3', '==', '0A') | map(attribute='1') | list }}"
+
+    - name: The control listener answers on the host's loopback address
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ edge_control_port }}/v1/healthcheck"
+
+    - name: Another host cannot connect to its port
+      ansible.builtin.command:
+        argv: [timeout, "3", bash, -c, "</dev/tcp/{{ hostvars[other].internal_address }}/{{ edge_control_port }}"]
+      vars:
+        other: "{{ groups['edge'] | difference([inventory_hostname]) | first }}"
+      register: edge_check_other_host
+      changed_when: false
+      failed_when: edge_check_other_host.rc == 0
+
+    - name: Docker's default network and Edge's network
+      community.docker.docker_network_info:
+        name: bridge
+      register: edge_check_bridge
+
+    # From Docker's default network, as a container of another deployable: to the host's gateway on
+    # that network, and to Edge's container on its own network.
+    - name: Another container on the host cannot reach the control listener
+      ansible.builtin.command:
+        argv: [docker, run, --rm, --entrypoint, wget, "{{ bed_stub_image }}", -T, "3", -q, -O, /dev/null,
+               "http://{{ item }}:{{ edge_control_port }}/v1/healthcheck"]
+      loop:
+        - "{{ edge_check_bridge.network.IPAM.Config[0].Gateway }}"
+        - "{{ edge_check_container.container.NetworkSettings.Networks.edge.IPAddress }}"
+      register: edge_check_container_probe
+      changed_when: false
+      failed_when: edge_check_container_probe.stderr is not search("can't connect to remote host|timed out")
+
+    - name: A TLS connection without a PROXY protocol header, from the balancer's address, is refused
+      ansible.builtin.command:
+        argv: "{{ direct + [url] }}"
+      delegate_to: localhost
+      become: false
+      register: edge_check_without_header
+      changed_when: false
+      # 35: the listener reads the TLS handshake as a header that it refuses, and closes the connection.
+      failed_when: edge_check_without_header.rc != 35
+
+    - name: Behind the balancer's header, the upstream receives its client and not the client's X-Forwarded-For
+      ansible.builtin.command:
+        argv: "{{ direct + ['--haproxy-protocol', '--haproxy-clientip', '198.51.100.77',
+                            '--header', 'X-Forwarded-For: 203.0.113.9', '--header', 'X-Real-IP: 203.0.113.9', url] }}"
+      delegate_to: localhost
+      become: false
+      register: edge_check_forwarded
+      changed_when: false
+      failed_when: edge_check_forwarded.stdout != 'projects client=198.51.100.77 forwarded=198.51.100.77'
+
+- name: The balancer finds every Edge instance up, and sends requests to each
+  hosts: localhost
+  gather_facts: false
+  vars:
+    # The balancer's runtime API on the workstation's loopback address, as bed.sh reaches it. Its
+    # statistics are CSV lines, one for each server, whose eighth field counts the server's connections.
+    show_stat: [bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/19999 && echo "show stat" >&3 && cat <&3']
+  tasks:
+    - name: The balancer's state of its servers
+      ansible.builtin.command:
+        argv: "{{ show_stat }}"
+      register: edge_check_balancer
+      changed_when: false
+
+    - name: Each instance is UP
+      ansible.builtin.assert:
+        that:
+          - edge_check_balancer.stdout_lines | select('match', '^edge,' ~ item ~ ',') | select('search', ',UP,') | list | length == 1
+        fail_msg: "{{ edge_check_balancer.stdout_lines | select('match', '^edge,') | list }}"
+      loop: "{{ groups['edge'] }}"
+
+    - name: Two requests for each instance through the balancer
+      ansible.builtin.command:
+        argv: [curl, --silent, --show-error, --max-time, "5", --cacert, "{{ bed_state }}/tls/ca.crt",
+               --resolve, "{{ application_hostname }}:443:{{ bed_gateway }}", "https://{{ application_hostname }}/api/v1/projects"]
+      loop: "{{ range(2 * groups['edge'] | length) | list }}"
+      changed_when: false
+
+    - name: The balancer's state after them
+      ansible.builtin.command:
+        argv: "{{ show_stat }}"
+      register: edge_check_balancer_after
+      changed_when: false
+
+    - name: The balancer sent requests to each instance
+      ansible.builtin.assert:
+        that:
+          - after | int > before | int
+        fail_msg: "{{ item }}: {{ before }} connections before, {{ after }} after"
+      loop: "{{ groups['edge'] }}"
+      vars:
+        before: "{{ (edge_check_balancer.stdout_lines | select('match', '^edge,' ~ item ~ ',') | first).split(',')[7] }}"
+        after: "{{ (edge_check_balancer_after.stdout_lines | select('match', '^edge,' ~ item ~ ',') | first).split(',')[7] }}"
+
+- name: The monitoring host's targets of Edge
+  hosts: monitoring
+  gather_facts: false
+  become: true
+  tasks:
+    - name: The targets and the module of the revision
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: ["{{ prometheus }}/targets/edge.yaml", "{{ prometheus }}/modules/edge.yaml", "{{ prometheus }}/rules/edge.rules.yaml"]
+      register: edge_check_monitoring
+
+    - name: Every instance's fixed-response route is a target, and each certificate is probed once
+      ansible.builtin.assert:
+        that:
+          - revision_targets | length == groups['edge'] | length
+          - revision_targets | map('urlsplit', 'hostname') | sort == groups['edge'] | map('extract', hostvars, 'internal_address') | sort
+          - targets | selectattr('labels.server_name', '==', 'edge') | list | length == 1
+          - targets | selectattr('labels.server_name', 'in', [application_hostname, authentication_hostname])
+            | map(attribute='targets') | flatten | sort == [application_hostname ~ ':443', authentication_hostname ~ ':443'] | sort
+          - targets | map(attribute='labels.deployable') | unique == ['edge']
+          - (edge_check_monitoring.results[2].content | b64decode | from_yaml).groups | length > 0
+        fail_msg: "{{ targets | to_json }}"
+
+    # As the exporter reads them: each target, with the authority's certificate and the server name of
+    # the module, whose expression must find the revision that this run distributed.
+    - name: Each target, as the module reads it
+      ansible.builtin.command:
+        argv: [curl, --silent, --show-error, --max-time, "5", --cacert, "{{ module.modules.edge_revision.http.tls_config.ca_file }}",
+               --resolve, "{{ module.modules.edge_revision.http.tls_config.server_name }}:{{ item | urlsplit('port') }}:{{ item | urlsplit('hostname') }}",
+               "{{ item | regex_replace('//[^:/]+', '//' ~ module.modules.edge_revision.http.tls_config.server_name) }}"]
+      loop: "{{ revision_targets }}"
+      register: edge_check_probes
+      changed_when: false
+      failed_when: >-
+        edge_check_probes.rc != 0
+        or not (edge_check_probes.stdout is search(module.modules.edge_revision.http.fail_if_body_not_matches_regexp[0]))
+        or (edge_check_probes.stdout | from_json).revision != contelys_revision
+  vars:
+    prometheus: "{{ contelys_etc }}/prometheus"
+    targets: "{{ edge_check_monitoring.results[0].content | b64decode | from_yaml }}"
+    module: "{{ edge_check_monitoring.results[1].content | b64decode | from_yaml }}"
+    revision_targets: "{{ targets | selectattr('labels.module', 'defined') | selectattr('labels.module', '==', 'edge_revision')
+                          | map(attribute='targets') | flatten }}"

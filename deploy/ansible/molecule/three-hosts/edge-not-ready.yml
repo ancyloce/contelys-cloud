@@ -1,0 +1,16 @@
+# A run of Edge's role in which the second Edge host's instance does not become live, for
+# edge-causes.yml, which runs it as a playbook of its own and expects it to fail. edge-causes.yml has
+# removed that host's certificate for the name edge, so the role renews it and restarts the instance
+# by the procedure of section 08, and has made the host drop its connections to the instance's
+# control listener, so the role's liveness check never gets an answer. The procedure stops with the
+# instance out of service, before the third host's turn.
+- name: Edge's role, one host at a time, with an instance that does not become ready
+  hosts: edge
+  gather_facts: false
+  become: true
+  serial: 1
+  max_fail_percentage: 0
+  vars:
+    edge_start_retries: 2
+  roles:
+    - edge

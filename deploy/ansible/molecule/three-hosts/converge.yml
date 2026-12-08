@@ -1,7 +1,7 @@
-# Builds the bed on the VMs: on each, the shipped network rules, a stub of Edge's external listener,
-# Valkey with its Sentinel, and the role edge, with the proxy that follows the Valkey primary, after the
-# bed's parts on the workstation (workstation.yml). Then Edge itself, for V14 (bed-edge.yml). A second run
-# changes nothing, except that it returns an instance that bed.sh drain took out of service.
+# Builds the bed on the VMs, after the bed's parts on the workstation (workstation.yml): on each, the
+# shipped network rules, Valkey with its Sentinel, and a stub of the domain service projects. Then Edge
+# from the shipped role edge, one host at a time, with the proxy that follows the Valkey primary, and
+# Edge's part of the monitoring on the monitoring host. A second run changes nothing.
 - name: The bed's parts on the workstation
   ansible.builtin.import_playbook: workstation.yml
 
@@ -13,13 +13,12 @@
     # The image's user, which reads Valkey's key.
     bed_valkey_uid: "999"
     bed_passwords:
-      edge: "{{ lookup('ansible.builtin.file', bed_state ~ '/valkey-edge.password') }}"
-      edge-proxy: "{{ lookup('ansible.builtin.file', bed_state ~ '/valkey-edge-proxy.password') }}"
+      edge: "{{ edge_valkey_password }}"
+      edge-proxy: "{{ edge_valkey_proxy_password }}"
       replica: "{{ lookup('ansible.builtin.file', bed_state ~ '/valkey-replica.password') }}"
       sentinel: "{{ lookup('ansible.builtin.file', bed_state ~ '/valkey-sentinel.password') }}"
   roles:
     - firewall
-    - edge
   tasks:
     # Sentinel rewrites its file in its directory, which the image's entrypoint hands to Valkey's user
     # whenever the container starts.
@@ -30,7 +29,7 @@
         owner: "{{ bed_valkey_uid if item == 'sentinel' else 'root' }}"
         group: root
         mode: "0755"
-      loop: [., tls, stub, valkey, sentinel]
+      loop: [., tls, projects, valkey, sentinel]
 
     - name: The certificate authority and this host's certificates
       ansible.builtin.copy:
@@ -43,35 +42,32 @@
         - {src: ca.crt}
         - {src: "{{ inventory_hostname }}-valkey.crt"}
         - {src: "{{ inventory_hostname }}-valkey.key", owner: "{{ bed_valkey_uid }}", mode: "0400"}
-        - {src: "{{ inventory_hostname }}-stub.crt"}
-        - {src: "{{ inventory_hostname }}-stub.key", mode: "0400"}
+        - {src: "{{ inventory_hostname }}-projects.crt"}
+        - {src: "{{ inventory_hostname }}-projects.key", mode: "0400"}
       loop_control:
         label: "{{ item.src }}"
       register: converge_tls
 
     - name: The stub's configuration
-      ansible.builtin.template:
-        src: stub.conf.j2
-        dest: "{{ bed_dir }}/stub/nginx.conf"
+      ansible.builtin.copy:
+        src: projects.conf
+        dest: "{{ bed_dir }}/projects/nginx.conf"
         owner: root
         group: root
         mode: "0444"
-      register: converge_stub_config
+      register: converge_projects_config
 
-    # The stub stands in for Edge's external listener until Edge's role installs Edge (Edge's ticket
-    # 23): it takes the PROXY protocol header and TLS on the listener's port and answers with its
-    # host and the client address of the header.
-    - name: The stub of Edge's external listener
+    # Edge reaches it at this host's address, as it would reach a domain service on another host.
+    - name: The stub of projects
       community.docker.docker_container:
-        name: edge-stub
+        name: projects-stub
         image: "{{ bed_stub_image }}"
-        networks: [{name: edge}]
-        published_ports: ["{{ bed_external_port }}:{{ bed_external_port }}"]
+        published_ports: ["{{ bed_projects_port }}:{{ bed_projects_port }}"]
         volumes:
-          - "{{ bed_dir }}/stub/nginx.conf:/etc/nginx/nginx.conf:ro"
+          - "{{ bed_dir }}/projects/nginx.conf:/etc/nginx/nginx.conf:ro"
           - "{{ bed_dir }}/tls:/etc/bed/tls:ro"
         restart_policy: unless-stopped
-        restart: "{{ converge_stub_config.changed or converge_tls.changed }}"
+        restart: "{{ converge_projects_config.changed or converge_tls.changed }}"
 
     # No default user. edge is the user of Edge's limiter, with the commands of its script on the keys
     # of its counters, as in the single-VM profile, edge-proxy the user of the proxy's health checks,
@@ -122,5 +118,23 @@
           - "{{ bed_dir }}/tls:/etc/bed/tls:ro"
         restart_policy: unless-stopped
 
-- name: Edge, for V14
-  ansible.builtin.import_playbook: bed-edge.yml
+# As site.yaml orders the two plays.
+- name: Edge's part of the monitoring
+  hosts: monitoring
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Edge's alert rules, targets and the module of its revision
+      ansible.builtin.include_role:
+        name: edge
+        tasks_from: monitoring
+
+# As site.yaml installs Edge.
+- name: Edge, one host at a time
+  hosts: edge
+  become: true
+  gather_facts: false
+  serial: 1
+  max_fail_percentage: 0
+  roles:
+    - edge

@@ -1,0 +1,14 @@
+# The four scenarios of Edge's design, section 11, that need more than one host (Edge's ticket 24):
+# V08 (ticket 23), V10, V14 (ticket 22) and V21. bed.sh scenarios runs them alone, and bed.sh verify
+# after the bed's own checks.
+- name: V08
+  ansible.builtin.import_playbook: v08.yml
+
+- name: V10
+  ansible.builtin.import_playbook: v10.yml
+
+- name: V14
+  ansible.builtin.import_playbook: v14.yml
+
+- name: V21
+  ansible.builtin.import_playbook: v21.yml

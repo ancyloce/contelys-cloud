@@ -1,0 +1,18 @@
+# Steps 1 and 4 of draining an instance of a deployable (Edge's design, section 07), which the
+# deployable's role runs for the instance on its host with include_role and tasks_from: weight, and
+# two variables: edge_weight_group, the deployable's group in edge_upstreams, and edge_weight, 0
+# before the role stops the instance and 1 once the instance is ready again. Every Edge instance in
+# turn writes its instances file with that weight, renders it and confirms that it applied it. With
+# the weight 1 each Edge instance also waits until its active checks find the instance healthy, so
+# that the next drain never leaves only an instance that the checks still find down. A weight of 0
+# drains an instance only while another instance serves, and the renderer refuses an instances file
+# in which none does, so a deployable with one instance, or whose routes Edge does not render,
+# restarts without draining.
+- name: Every Edge instance applies the weight of this host's instance
+  ansible.builtin.include_tasks: weight-instance.yaml
+  loop: "{{ groups['edge'] | default([]) | sort }}"
+  loop_control:
+    loop_var: edge_render_host
+  when:
+    - groups[edge_weight_group] | default([]) | length > 1
+    - edge_weight_group in edge_upstreams | default([]) | map(attribute='group')

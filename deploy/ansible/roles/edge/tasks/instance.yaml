@@ -1,0 +1,296 @@
+# Edge's instance on this host (Edge's design, sections 03 and 08). The host renders Edge's configuration
+# with the renderer of the tooling image, which validates it, loads it into a throwaway Edge through the
+# host's Docker engine and applies it into the directory that the instance mounts, by renames that
+# APISIX applies without a restart; a run that changes no content reports no change. The instance then
+# confirms the revision that it applied (Edge ADR 0005). Every secret reaches the host as a file (ADR
+# 0020), and the rendered apisix.yaml, which holds them, is Edge's alone: no task prints it or a
+# difference of it.
+#
+# The instance starts again when its image, its config.yaml or one of its secrets changes (section 03,
+# "What needs a restart"). The play runs one host at a time.
+- name: The directories of Edge's inputs, its secrets and its rendered files
+  ansible.builtin.file:
+    path: "{{ edge_etc }}/{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: bin, owner: root, mode: "0755"}
+    - {path: fragments, owner: root, mode: "0755"}
+    - {path: contracts, owner: root, mode: "0755"}
+    - {path: secrets, owner: "{{ edge_user }}", mode: "0700"}
+    - {path: rendered, owner: "{{ edge_user }}", mode: "0700"}
+    - {path: "rendered/{{ internal_address }}", owner: "{{ edge_user }}", mode: "0700"}
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: The installation file
+  ansible.builtin.template:
+    src: installation.yaml.j2
+    dest: "{{ edge_etc }}/installation.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+
+# The two public hostnames' certificates come from the operator, encrypted in the inventory, each of
+# which must name its hostname. An operator who holds one certificate for both, or a wildcard, supplies
+# it as both pairs (section 03). An agent of the customer's secret manager may fill these files instead,
+# and then run this playbook, which renders from them and restarts the instances by the procedure of
+# section 08 (ticket 24): the role writes only the files whose variable the inventory holds, and
+# requires the others to be there.
+- name: Edge's secrets, the certificate and key of each public hostname and the password of its Valkey user
+  ansible.builtin.copy:
+    content: "{{ item.content | trim }}\n"
+    dest: "{{ edge_etc }}/secrets/{{ item.name }}"
+    owner: "{{ edge_user }}"
+    group: root
+    mode: "0400"
+  loop:
+    - {name: application.crt, content: "{{ edge_application_certificate | default(none) }}"}
+    - {name: application.key, content: "{{ edge_application_key | default(none) }}"}
+    - {name: authentication.crt, content: "{{ edge_authentication_certificate | default(none) }}"}
+    - {name: authentication.key, content: "{{ edge_authentication_key | default(none) }}"}
+    - {name: valkey.password, content: "{{ edge_valkey_password | default(none) }}"}
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.content is not none
+  no_log: true
+
+- name: The secrets that a secret manager fills
+  ansible.builtin.stat:
+    path: "{{ edge_etc }}/secrets/{{ item }}"
+  loop: [application.crt, application.key, authentication.crt, authentication.key, valkey.password]
+  register: edge_secret_files
+
+- name: Each secret is there, from the inventory or from a secret manager
+  ansible.builtin.assert:
+    that: edge_secret_files.results | rejectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      Edge's secret files that neither the inventory's variables nor a secret manager filled:
+      {{ edge_secret_files.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}
+    quiet: true
+
+# Edge's own certificate, for the name edge, serves the internal listener and presents Edge to Identity
+# (section 03). The authority's certificate beside it is the trust store of every instance.
+- name: Edge's certificate, for the name edge
+  ansible.builtin.include_role:
+    name: certificate
+  vars:
+    certificate_name: edge
+    certificate_dir: "{{ edge_etc }}/secrets"
+    certificate_owner: "{{ edge_user }}"
+    certificate_group: root
+
+# The renderer reads the fragment of every deployable that the set installs, by the image that the
+# manifest pins, and of every deployable that the instances file lists, which Edge refuses without its
+# fragment. The tooling image carries the fragment of every deployable, also of one that has no version
+# yet, as `tooling render` selects them in the single-VM profile.
+# The lookup fileglob expands no wildcard in a directory, so the fragments are found with find.
+- name: The fragments that the tooling image carries
+  ansible.builtin.find:
+    paths: "{{ edge_fragments }}"
+    patterns: route-fragment.yaml
+    recurse: true
+    depth: 2
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: edge_fragments_carried
+
+- name: The deployables whose routes Edge renders
+  ansible.builtin.set_fact:
+    edge_routed: >-
+      {{ edge_fragments_carried.files | map(attribute='path')
+         | map('dirname') | map('basename')
+         | select('in', (contelys_manifest.deployables | dict2items
+                         | rejectattr('value.digest', 'none') | selectattr('value.digest', 'match', '^sha256:')
+                         | map(attribute='key') | list)
+                        + (edge_upstreams | map(attribute='group') | select('in', groups) | list))
+         | sort }}
+
+- name: The directories of their fragments and contracts
+  ansible.builtin.file:
+    path: "{{ edge_etc }}/{{ item[0] }}/{{ item[1] }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ ['fragments', 'contracts'] | product(edge_routed) | list }}"
+
+- name: Their fragments
+  ansible.builtin.copy:
+    src: "{{ edge_fragments }}/{{ item }}/route-fragment.yaml"
+    dest: "{{ edge_etc }}/fragments/{{ item }}/route-fragment.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ edge_routed }}"
+
+# Authoring has no OpenAPI contract, and the renderer exempts it (section 03).
+- name: Their OpenAPI contracts
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ edge_etc }}/contracts/{{ item | dirname | basename }}/openapi.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ edge_routed | map('regex_replace', '^', edge_contracts ~ '/') | map('regex_replace', '$', '/openapi.yaml')
+            | select('exists') | list }}"
+  loop_control:
+    label: "{{ item | dirname | basename }}"
+
+- name: The fragments and contracts in place
+  ansible.builtin.find:
+    paths: ["{{ edge_etc }}/fragments", "{{ edge_etc }}/contracts"]
+    file_type: directory
+  register: edge_inputs_present
+
+- name: No fragment or contract of a deployable whose routes Edge does not render
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ edge_inputs_present.files }}"
+  loop_control:
+    label: "{{ item.path | relpath(edge_etc) }}"
+  when: (item.path | basename) not in edge_routed
+
+- name: Edge's renderer, from the tooling image
+  ansible.builtin.copy:
+    src: "{{ edge_renderer }}"
+    dest: "{{ edge_etc }}/bin/edge"
+    owner: root
+    group: root
+    mode: "0755"
+
+# The trial load starts the image that the instance runs, so the host holds it before the rendering.
+- name: Edge's image
+  community.docker.docker_image:
+    name: "{{ edge_image }}"
+    source: pull
+
+- name: Edge's renderer renders this instance's configuration
+  ansible.builtin.import_tasks: render.yaml
+  vars:
+    edge_render_host: "{{ inventory_hostname }}"
+
+- name: The digest of what starts the instance again when it changes, its config.yaml and its secrets
+  ansible.builtin.shell: >-
+    set -o pipefail &&
+    find {{ edge_etc }}/rendered/config.yaml {{ edge_etc }}/secrets -type f | sort | xargs sha256sum
+    | sha256sum | cut -d ' ' -f 1
+  args:
+    executable: /bin/bash
+  register: edge_inputs
+  changed_when: false
+
+# Edge alone runs on the network edge, with the proxy that follows the Valkey primary. The external and
+# internal listeners are published on every address of the host, where the network rules admit only the
+# load balancer and the internal callers. The control listener binds every address of the container
+# (section 02), so it is published on the host's loopback address alone, and the loopback listener not
+# at all. Each instance mounts the installation's config.yaml and its own directory of routes, into
+# which a changed apisix.yaml is renamed (Edge ADR 0003). Edge sends its spans to the collector on the
+# host, through Docker's host gateway (section 09).
+#
+# The container starts again when its image, its config.yaml, a secret or another of its settings
+# changes. The same task in check mode tells whether this run would do so, so that a running
+# instance first leaves service by the restart procedure of section 08 (ticket 24).
+- name: The instance that runs now
+  community.docker.docker_container_info:
+    name: edge
+  register: edge_running
+
+- name: Whether this run starts the running instance again
+  community.docker.docker_container: &edge_container
+    name: edge
+    image: "{{ edge_image }}"
+    state: started
+    restart_policy: unless-stopped
+    networks:
+      - name: edge
+    networks_cli_compatible: true
+    published_ports:
+      - "{{ edge_external_port }}:{{ edge_external_port }}"
+      - "{{ edge_internal_url | urlsplit('port') }}:{{ edge_internal_url | urlsplit('port') }}"
+      - "127.0.0.1:{{ edge_control_port }}:{{ edge_control_port }}"
+    etc_hosts:
+      host.docker.internal: host-gateway
+    volumes:
+      - "{{ edge_etc }}/rendered/config.yaml:/usr/local/apisix/conf/config.yaml:ro"
+      - "{{ edge_etc }}/rendered/{{ internal_address }}:/etc/edge/routes:ro"
+      - "{{ edge_etc }}/secrets/ca.crt:/etc/edge/ca.crt:ro"
+    labels:
+      contelys.inputs: "{{ edge_inputs.stdout }}"
+    stop_timeout: "{{ edge_stop_timeout }}"
+  check_mode: true
+  register: edge_planned
+
+# Steps 1 and 2 of the procedure: the operator's command takes the instance out of the load balancer
+# and the internal DNS name, and callers stop opening connections to it once the name's answers have
+# expired. The command runs on the control node with the instance's inventory name. A marker beside
+# Edge's files records that the instance is out of service until the return below removes it, so
+# that a later run returns an instance that an earlier one left out.
+- name: A running instance that starts again leaves service first
+  when: edge_running.exists and edge_planned.changed
+  block:
+    - name: The marker of an instance out of service
+      ansible.builtin.copy:
+        content: "Out of the load balancer and the internal DNS name until Edge's role returns it.\n"
+        dest: "{{ edge_etc }}/out-of-service"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: The instance leaves the load balancer and the internal DNS name
+      ansible.builtin.command:
+        argv: "{{ edge_take_out_command + [inventory_hostname] }}"
+      delegate_to: localhost
+      become: false
+      changed_when: true
+
+    - name: The internal DNS name's answers that name the instance expire
+      ansible.builtin.pause:
+        seconds: "{{ edge_dns_ttl | int + 1 }}"
+
+# Steps 3 and 4: APISIX finishes the requests in flight within its worker_shutdown_timeout, which
+# the stop timeout outlasts, and the instance starts again with what this run rendered.
+- name: Edge runs
+  community.docker.docker_container: *edge_container
+
+# Liveness: the APISIX process answers on the control listener (section 08).
+- name: Edge answers on its control listener
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ edge_control_port }}/v1/healthcheck"
+  register: edge_alive
+  until: edge_alive.status == 200
+  retries: "{{ edge_start_retries }}"
+  delay: 1
+
+- name: The instance applied the rendered revision
+  ansible.builtin.import_tasks: confirm.yaml
+  vars:
+    edge_render_host: "{{ inventory_hostname }}"
+
+# The instance returns to service only once it is live and applied the revision: a failure above
+# fails this host, which stops the play, one host at a time, with the instance still out of service
+# and the other instances serving. The run that follows returns it, whether or not it starts the
+# instance again.
+- name: Whether the procedure left the instance out of service
+  ansible.builtin.stat:
+    path: "{{ edge_etc }}/out-of-service"
+  register: edge_out_of_service
+
+- name: The instance returns to service
+  when: edge_out_of_service.stat.exists
+  block:
+    - name: The instance returns to the load balancer and the internal DNS name
+      ansible.builtin.command:
+        argv: "{{ edge_return_command + [inventory_hostname] }}"
+      delegate_to: localhost
+      become: false
+      changed_when: true
+
+    - name: No marker of an instance out of service
+      ansible.builtin.file:
+        path: "{{ edge_etc }}/out-of-service"
+        state: absent

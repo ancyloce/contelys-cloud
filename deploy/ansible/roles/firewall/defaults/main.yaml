@@ -1,8 +1,17 @@
 # The ports that the containers of a group's hosts publish, and the groups that may connect to each:
 # their hosts' processes, and the containers on their groups' Docker networks, which the network rules
-# know by the bridges that contelys_bridges names. Every other source is refused at that port, and every
+# know by the bridges that contelys_bridges names. A rule may also name addresses that no host of the
+# inventory has, such as the load balancer's. Every other source is refused at that port, and every
 # other container on any host of the installation. The table is written whole, so each deployable's ports
 # are listed here, by the variables of the role contelys that name them.
+#
+# Edge's external listener admits the load balancer alone (Edge's design, section 02). Its internal
+# listener admits the deployables that call another through it, Keycloak, which sends its back-channel
+# logout to Identity there, and the monitoring hosts, which scrape Edge's metrics and probe its
+# revision and certificate there. A client group needs its bridge in contelys_bridges, so the role of
+# each deployable that calls another adds its group here with the role; Identity and Notifications
+# have theirs. The rules for Valkey and Sentinel come with the role that installs Valkey. Edge's control listener is published on each host's loopback address
+# alone, and its loopback listener not at all, so neither has a rule.
 #
 # Identity's listener admits Edge, and the monitoring hosts, from which the blackbox_exporter probes it
 # and Prometheus scrapes its metrics (issue 12 of the phase 1 platform; Identity's design, section 12).
@@ -11,6 +20,8 @@
 # servers. Notifications' listener serves its health endpoints and metrics alone, so it admits the
 # monitoring hosts (Notifications' design, section 10).
 firewall_ports:
+  - {group: edge, port: "{{ edge_external_port }}", clients: [], addresses: "{{ load_balancer_addresses | default([]) }}"}
+  - {group: edge, port: "{{ edge_internal_url | urlsplit('port') }}", clients: [identity, keycloak, notifications, monitoring]}
   - {group: identity, port: "{{ identity_port }}", clients: [edge, monitoring]}
   - {group: keycloak, port: "{{ keycloak_port }}", clients: [edge, identity, monitoring]}
   - {group: keycloak, port: "{{ keycloak_transport_port }}", clients: [keycloak]}

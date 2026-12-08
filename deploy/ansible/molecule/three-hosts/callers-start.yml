@@ -1,0 +1,50 @@
+# Starts internal calls through the name edge, as a deployable makes them, for V10 and V21: from a
+# container on the monitoring host, which resolves the name through the bed's DNS server as a
+# deployable's container does, on a network with the monitoring group's bridge, the only one that the
+# bed's network rules admit to the internal listener. The calls verify Edge's certificate with the
+# installation's authority, ask for load_path, run until callers-stop.yml stops them, and are
+# registered as callers_load. Run on the workstation, with caller naming the monitoring host.
+- name: The load generators on the monitoring host
+  ansible.builtin.copy:
+    src: files/{{ item }}
+    dest: "{{ hostvars[caller].bed_dir }}/{{ item }}"
+    mode: "0644"
+  loop: [load.py, slow.py]
+  delegate_to: "{{ caller }}"
+  become: true
+
+- name: The installation's authority, which a deployable's container trusts
+  ansible.builtin.copy:
+    src: "{{ contelys_inventory }}/ca.crt"
+    dest: "{{ hostvars[caller].bed_dir }}/callers-ca.crt"
+    mode: "0644"
+  delegate_to: "{{ caller }}"
+  become: true
+
+- name: No stop file of an earlier run on the monitoring host
+  ansible.builtin.file:
+    path: "{{ hostvars[caller].bed_dir }}/callers.stop"
+    state: absent
+  delegate_to: "{{ caller }}"
+  become: true
+
+- name: The callers' network, with the bridge of the group monitoring
+  community.docker.docker_network:
+    name: bed-callers
+    driver_options:
+      com.docker.network.bridge.name: "{{ contelys_bridges.monitoring }}"
+  delegate_to: "{{ caller }}"
+  become: true
+
+- name: Internal calls through the name edge, from a container on the monitoring host
+  ansible.builtin.command:
+    argv: [docker, run, --rm, --network, bed-callers, --volume, "{{ hostvars[caller].bed_dir }}:/bed:ro",
+           "{{ bed_python_image }}", python3, /bed/load.py, /bed/callers.stop, /bed/callers-ca.crt,
+           "{{ edge_internal_url | urlsplit('hostname') }}", "{{ load_path }}",
+           "{{ edge_internal_url | urlsplit('netloc') }}"]
+  async: 900
+  poll: 0
+  delegate_to: "{{ caller }}"
+  become: true
+  register: callers_load
+  changed_when: false

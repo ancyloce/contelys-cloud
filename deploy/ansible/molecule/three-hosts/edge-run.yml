@@ -1,0 +1,42 @@
+# One run of Edge's role on every Edge host, one host at a time, for edge-causes.yml, which imports it
+# with the variables of a cause. With causes_restarts, every instance must start again by the
+# procedure of section 08, or every instance must keep running; without it, the run only converges.
+# Either way the role confirms that each instance applied the revision.
+- name: Each Edge instance's start before the run
+  hosts: edge
+  gather_facts: false
+  become: true
+  tasks:
+    - name: The instance that runs now
+      community.docker.docker_container_info:
+        name: edge
+      register: causes_before
+
+- name: Edge's role, one host at a time
+  hosts: edge
+  gather_facts: false
+  become: true
+  serial: 1
+  max_fail_percentage: 0
+  roles:
+    - edge
+
+- name: Each Edge instance started again, or kept running
+  hosts: edge
+  gather_facts: false
+  become: true
+  tasks:
+    - name: The instance that runs after the run
+      community.docker.docker_container_info:
+        name: edge
+      register: causes_after
+
+    - name: It started again by the procedure when the cause restarts it, and kept running otherwise
+      ansible.builtin.assert:
+        that:
+          - (causes_after.container.State.StartedAt != causes_before.container.State.StartedAt) == causes_restarts
+          - edge_planned.changed == causes_restarts
+        fail_msg: >-
+          {{ causes_before.container.State.StartedAt }}, then {{ causes_after.container.State.StartedAt }};
+          the run planned a restart: {{ edge_planned.changed }}
+      when: causes_restarts is defined
