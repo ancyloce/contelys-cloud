@@ -96,6 +96,10 @@
                                    | map('extract', hostvars, 'internal_address')
                                    | map('regex_replace', '$', ':' ~ edge_external_port) | list }}"
 
+    - name: When the VM of the primary is lost
+      ansible.builtin.set_fact:
+        v14_lost_at: "{{ now(utc=true).timestamp() | int }}"
+
     - name: The VM of the primary is lost
       ansible.builtin.command:
         argv: [virsh, --connect, qemu:///system, destroy, "contelys-bed-{{ v14_lost }}"]
@@ -200,3 +204,45 @@
         fail_msg: "role:master on {{ masters }}, Sentinel names {{ v14_primary_after.stdout_lines[0] }}"
       vars:
         masters: "{{ v14_roles.results | selectattr('stdout', 'search', 'role:master') | map(attribute='item') | list }}"
+
+    # The lost VM's projects instance starts with its Docker engine, after the play's last check, and
+    # V21 sends load at once. The VM's loss may also lose Docker's record of V10's last start of the
+    # instance, so that Docker keeps it stopped: the play starts it, as an operator would. Each Edge
+    # host then reaches its port, as V10 waits for it, and every Edge instance whose check knows it
+    # finds it healthy: APISIX creates an upstream's checker only at its first request, so an
+    # instance without one lists no node (Edge's ticket 33).
+    - name: The lost host's projects instance runs
+      community.docker.docker_container:
+        name: projects-stub
+        state: started
+      delegate_to: "{{ v14_lost }}"
+      become: true
+
+    - name: Each Edge host reaches the lost host's projects instance
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[v14_lost].internal_address }}"
+        port: "{{ bed_projects_port }}"
+        timeout: 60
+      delegate_to: "{{ item }}"
+      loop: "{{ groups['edge'] | sort }}"
+
+    - name: Every Edge instance whose active check knows the lost host's projects instance finds it healthy
+      ansible.builtin.uri:
+        url: http://127.0.0.1:{{ edge_control_port }}/v1/healthcheck/upstreams/projects
+      delegate_to: "{{ item }}"
+      become: true
+      register: v14_projects
+      until: >-
+        v14_projects.json.nodes | default([]) | selectattr('ip', '==', hostvars[v14_lost].internal_address)
+        | map(attribute='status') | difference(['healthy']) | length == 0
+      retries: 60
+      delay: 1
+      loop: "{{ groups['edge'] | sort }}"
+
+    # Each Edge instance keeps the connections that it opened to the lost host's projects instance
+    # before the loss, idle, for APISIX's 60 s, and the returned host resets one that is reused. Edge
+    # never retries, so such a request is answered with 502 (section 06): V21's load starts when
+    # they are gone.
+    - name: The connections that the Edge instances opened to the lost host before its loss are closed
+      ansible.builtin.pause:
+        seconds: "{{ [1, v14_lost_at | int + 61 - now(utc=true).timestamp() | int] | max }}"

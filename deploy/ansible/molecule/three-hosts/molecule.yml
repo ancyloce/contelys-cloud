@@ -42,7 +42,8 @@ provisioner:
         # The roles' checks of the tooling image: the bed takes the tested set from this checkout,
         # with its version manifest, and the installation's authority from its own files. A run with
         # BED_REVISION distributes another configuration revision, as a new tested set would.
-        contelys_revision: "{{ lookup('ansible.builtin.env', 'BED_REVISION') | default('bed', true) }}"
+        bed_revision: "{{ lookup('ansible.builtin.env', 'BED_REVISION') | default('bed', true) }}"
+        contelys_revision: "{{ bed_revision }}"
         contelys_registry: ghcr.io/ancyloce
         contelys_tooling_image: none
         contelys_set: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/../.."
