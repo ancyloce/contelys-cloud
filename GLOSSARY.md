@@ -174,8 +174,12 @@ _Avoid_: Item, document, file
 An immutable, verified set of bytes belonging to a **Content object** under an identifier that is never reused.
 _Avoid_: Revision, snapshot, blob
 
+**Upload session**:
+Content's record of one transfer of bytes, which a **Domain** opens for one sender and which ends as a **Content version** or as nothing.
+_Avoid_: Upload on its own, transfer ticket, multipart upload
+
 **Hold**:
-A claim placed by a **Domain** on a **Content version** that prevents garbage collection until that **Domain** releases it.
+A claim placed by a **Domain** on a **Content version**. Content keeps a version for as long as at least one hold claims it, and collects its bytes after the last one is released.
 _Avoid_: Lock, pin, retention policy
 
 ### Notifications
