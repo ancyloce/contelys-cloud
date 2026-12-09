@@ -1,6 +1,10 @@
 # Renders Edge's configuration on the Edge host edge_render_host: this host, when Edge's role installs
 # its instance, or each Edge host in turn, when a deployable's role drains one of its instances
-# (weight.yaml).
+# (weight.yaml). It renders into edge_render_into under Edge's files: rendered, the directory that
+# the instance mounts, where the files apply at once, or candidate, which edge apply puts into place
+# later (instance.yaml, ticket 33). A candidate starts empty, and the change it reports is against
+# what rendered holds. The trial load starts edge_render_image, by default the image that this run
+# installs.
 # The renderer's trial load starts a throwaway Edge through the Docker engine, whose socket belongs to
 # this group.
 - name: The Docker engine's group
@@ -10,9 +14,9 @@
   delegate_to: "{{ edge_render_host }}"
   register: edge_docker_group
 
-# The renderer validates the configuration, loads it into a trial instance and applies it into the
-# directory that the instance mounts, with ticket 08's procedure (section 03): every file written
-# beside its current one and renamed into place, all or none, never twice within one second. It runs
+# The renderer validates the configuration, loads it into a trial instance and writes it into
+# edge_render_into with ticket 08's procedure (section 03): every file written beside its current
+# one and renamed into place, all or none, never twice within one second. It runs
 # as Edge's user, as the single-VM profile's service render does, so the files are Edge's own and
 # apisix.yaml, which holds the secrets, is readable by Edge alone. It writes every file on each run,
 # and a run in which this instance's two files keep their content reports no change. A fragment that
@@ -22,13 +26,18 @@
   ansible.builtin.shell:
     cmd: |
       set -euo pipefail
-      own=(rendered/config.yaml "rendered/{{ hostvars[edge_render_host].internal_address }}/apisix.yaml")
-      before=$(sha256sum "${own[@]}" 2> /dev/null || true)
+      into={{ edge_render_into | default('rendered') | quote }}
+      own=(config.yaml "{{ hostvars[edge_render_host].internal_address }}/apisix.yaml")
+      before=$(cd rendered 2> /dev/null && sha256sum "${own[@]}" 2> /dev/null || true)
+      if [ "$into" != rendered ]; then
+        rm -rf "$into"
+        install -d -o {{ edge_user }} -g root -m 0700 "$into"
+      fi
       setpriv --reuid={{ edge_user }} --regid={{ edge_user }} --groups={{ edge_docker_group.ansible_facts.getent_group.docker[1] }} -- \
         bin/edge render --instances=instances.yaml --installation=installation.yaml --fragments=fragments \
-        --contracts=contracts --secrets=secrets --revision={{ contelys_revision | quote }} --image={{ edge_image | quote }} \
-        --out=rendered
-      if [ "$(sha256sum "${own[@]}")" != "$before" ]; then
+        --contracts=contracts --secrets=secrets --revision={{ contelys_revision | quote }} --image={{ edge_render_image | default(edge_image) | quote }} \
+        --out="$into"
+      if [ "$(cd "$into" && sha256sum "${own[@]}")" != "$before" ]; then
         echo "edge render: this instance's files changed"
       fi
     chdir: "{{ edge_etc }}"

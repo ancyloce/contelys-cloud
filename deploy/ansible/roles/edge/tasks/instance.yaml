@@ -1,7 +1,8 @@
 # Edge's instance on this host (Edge's design, sections 03 and 08). The host renders Edge's configuration
-# with the renderer of the tooling image, which validates it, loads it into a throwaway Edge through the
-# host's Docker engine and applies it into the directory that the instance mounts, by renames that
-# APISIX applies without a restart; a run that changes no content reports no change. The instance then
+# with the renderer of the tooling image, which validates it and loads it into a throwaway Edge through
+# the host's Docker engine, into a candidate directory. edge apply puts the candidate into the directory
+# that the instance mounts, by renames that APISIX applies without a restart, after the instance left
+# service when the run starts it again (ticket 33); a run that changes no content reports no change. The instance then
 # confirms the revision that it applied (Edge ADR 0005). Every secret reaches the host as a file (ADR
 # 0020), and the rendered apisix.yaml, which holds them, is Edge's alone: no task prints it or a
 # difference of it.
@@ -179,15 +180,19 @@
     name: "{{ edge_image }}"
     source: pull
 
+# The rendering goes into a candidate directory, which the instance does not mount, so that an
+# instance that this run starts again keeps serving what it applied until it has left service
+# (section 08, ticket 33).
 - name: Edge's renderer renders this instance's configuration
   ansible.builtin.import_tasks: render.yaml
   vars:
     edge_render_host: "{{ inventory_hostname }}"
+    edge_render_into: candidate
 
 - name: The digest of what starts the instance again when it changes, its config.yaml and its secrets
   ansible.builtin.shell: >-
     set -o pipefail &&
-    find {{ edge_etc }}/rendered/config.yaml {{ edge_etc }}/secrets -type f | sort | xargs sha256sum
+    find {{ edge_etc }}/candidate/config.yaml {{ edge_etc }}/secrets -type f | sort | xargs sha256sum
     | sha256sum | cut -d ' ' -f 1
   args:
     executable: /bin/bash
@@ -261,6 +266,21 @@
     - name: The internal DNS name's answers that name the instance expire
       ansible.builtin.pause:
         seconds: "{{ edge_dns_ttl | int + 1 }}"
+
+# edge apply puts the candidate into the directory that the instance mounts, all or none and in a
+# later second than the current files: after the take-out above when this run starts the instance
+# again, and at once otherwise, where a running instance applies the files without a restart
+# (section 03).
+- name: Edge applies what it rendered into the directory that the instance mounts
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      setpriv --reuid={{ edge_user }} --regid={{ edge_user }} --clear-groups -- \
+        bin/edge apply --from=candidate --out=rendered
+      rm -rf candidate
+    chdir: "{{ edge_etc }}"
+    executable: /bin/bash
+  changed_when: edge_rendered is changed
 
 # Steps 3 and 4: APISIX finishes the requests in flight within its worker_shutdown_timeout, which
 # the stop timeout outlasts, and the instance starts again with what this run rendered.
