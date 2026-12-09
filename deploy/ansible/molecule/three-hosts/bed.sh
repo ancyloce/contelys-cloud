@@ -11,6 +11,13 @@
 #   bed.sh causes        restarts Edge's instances for each cause of a restart, and checks the changes
 #                        that restart none and an instance that does not become ready (edge-causes.yml)
 #   bed.sh drain <host>  takes an Edge host out of the balancer and out of the internal name
+#   bed.sh drain-observed <host>
+#                        the same, after it appends to $BED_STATE/take-out-revisions the host and the
+#                        revisions that its instance answers on five connections, 0.4 s apart
+#                        (edge-causes.yml, Edge's ticket 33)
+#   bed.sh drain-calling <address> <command>... <host>
+#                        the same, after it starts <command> on the bed host at <address>, as root,
+#                        whose output the caller reads with docker logs (v21.yml)
 #   bed.sh ready <host>  returns it to both
 #   bed.sh down          removes the bed, its VMs, its network and its files
 #
@@ -133,6 +140,33 @@ case ${1:-} in
     grep -q '^  worker_rlimit_nofile: 20481$' "$next/internal/infrastructure/defaults.yaml"
     build_renderer "$next" "$BED_STATE/edge-render-next"
     BED_NEXT_RENDERER=$BED_STATE/edge-render-next BED_VERIFY=edge-causes.yml molecule verify
+    ;;
+  drain-calling)
+    shift
+    caller=$1
+    shift
+    host=${*: -1}
+    command=$(printf '%q ' "${@:1:$#-1}")
+    ssh -i "$BED_STATE/ssh/id_ed25519" -o BatchMode=yes -o IdentitiesOnly=yes -o LogLevel=ERROR \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "contelys@$caller" "sudo $command" > /dev/null
+    exec "$0" drain "$host"
+    ;;
+  drain-observed)
+    address=$(address_of "${2:-}")
+    # From the host itself, whose loopback address reaches the instance's internal listener, as
+    # create.yml's user and key connect. Each read opens a connection of its own, which any worker
+    # process may take, and the line lists every revision that they answered. The answer carries
+    # only the revision and a digest, so the instance's certificate needs no check here.
+    revisions=$(ssh -i "$BED_STATE/ssh/id_ed25519" -o BatchMode=yes -o IdentitiesOnly=yes -o LogLevel=ERROR \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "contelys@$address" \
+      'set -e; for read in 1 2 3 4 5; do curl --silent --show-error --fail --insecure --max-time 5 --resolve edge:9444:127.0.0.1 https://edge:9444/edge/revision; echo; sleep 0.4; done' \
+      | sed -n 's/.*"revision":"\([^"]*\)".*/\1/p' | sort -u | paste -s -d , -)
+    if [ -z "$revisions" ]; then
+      echo "the instance on $2 answered no revision" >&2
+      exit 1
+    fi
+    echo "$2 $revisions" >> "$BED_STATE/take-out-revisions"
+    exec "$0" drain "$2"
     ;;
   drain)
     address=$(address_of "${2:-}")

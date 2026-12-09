@@ -47,7 +47,7 @@
 - name: Routes only, the new revision
   ansible.builtin.import_playbook: edge-run.yml
   vars:
-    contelys_revision: "{{ lookup('ansible.builtin.env', 'BED_REVISION') | default('bed', true) }}-routes"
+    contelys_revision: "{{ bed_revision }}-routes"
     causes_restarts: false
 
 - name: Routes only, the new route answers through the balancer, and the old revision returns
@@ -92,13 +92,44 @@
           LABEL org.contelys.bed=next
       changed_when: true
 
-- name: A new image, every instance restarts
+# The run that restarts every instance also renders a new revision, and each instance must still serve
+# the old one when it leaves service: the role applies what it rendered only after the take-out
+# (Edge's ticket 33). The take-out command records the revisions that the instance answers just before.
+- name: A new image, no revision recorded at a take-out yet
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: No record of an earlier run
+      ansible.builtin.file:
+        path: "{{ bed_state }}/take-out-revisions"
+        state: absent
+
+- name: A new image and a new revision, every instance restarts
   ansible.builtin.import_playbook: edge-run.yml
   vars:
     edge_image: contelys-bed/edge:next
+    contelys_revision: "{{ bed_revision }}-image"
+    edge_take_out_command: ["{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/bed.sh", drain-observed]
     causes_restarts: true
 
-- name: A new image, the pinned image returns
+- name: A new image, each instance served the old revision until it left service
+  hosts: localhost
+  gather_facts: false
+  vars:
+    recorded: "{{ lookup('ansible.builtin.file', bed_state ~ '/take-out-revisions').splitlines() }}"
+  tasks:
+    - name: What each instance served at its take-out
+      ansible.builtin.debug:
+        msg: "{{ recorded }}"
+
+    - name: Each instance served the old revision at its take-out, not the one that this run rendered
+      ansible.builtin.assert:
+        that:
+          - recorded | length == groups['edge'] | length
+          - recorded | map('split', ' ', 1) | map('first') | sort == groups['edge'] | sort
+          - recorded | map('split', ' ', 1) | map('last') | unique == [bed_revision]
+
+- name: A new image, the pinned image and the old revision return
   ansible.builtin.import_playbook: edge-run.yml
   vars:
     causes_restarts: true
@@ -260,9 +291,10 @@
     - name: The run stopped at the failing host, before the last host's turn
       ansible.builtin.assert:
         that:
-          - "('fatal: [' ~ failing ~ ']') in causes_not_ready.stdout"
+          # Molecule's ansible.cfg, which the nested run inherits, prints failures to stderr.
+          - "('fatal: [' ~ failing ~ ']') in (causes_not_ready.stdout ~ causes_not_ready.stderr)"
           - causes_last_after.container.State.StartedAt == causes_last_before.container.State.StartedAt
-        fail_msg: "{{ causes_not_ready.stdout_lines[-12:] | join(' / ') }}"
+        fail_msg: "{{ (causes_not_ready.stdout_lines + causes_not_ready.stderr_lines)[-12:] | join(' / ') }}"
 
     - name: The failing instance is out of the balancer, and the others are in it
       ansible.builtin.assert:

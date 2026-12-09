@@ -11,16 +11,21 @@
     edge_drained: "{{ {edge_weight_group: internal_address} if edge_weight | int == 0 else {} }}"
   delegate_to: "{{ edge_render_host }}"
 
-# The renderer's trial load starts the image that this run installs, which in an upgrade only
-# Edge's play would pull otherwise, after the deployables' plays.
-- name: Edge's image, for the trial load
-  community.docker.docker_image:
-    name: "{{ edge_image }}"
-    source: pull
+# The weight applies at once to an Edge instance that keeps serving, so the trial load starts the
+# image that the instance runs, not the one that this run installs: in an upgrade the deployables'
+# plays drain before Edge's play, and the serving instance never applies files checked against
+# the image that replaces it (ticket 33).
+- name: The image of the Edge instance that applies the weight
+  community.docker.docker_container_info:
+    name: edge
   delegate_to: "{{ edge_render_host }}"
+  register: edge_serving
+  failed_when: not edge_serving.exists
 
 - name: Edge renders the weight
   ansible.builtin.import_tasks: render.yaml
+  vars:
+    edge_render_image: "{{ edge_serving.container.Config.Image }}"
 
 - name: Edge applied it
   ansible.builtin.import_tasks: confirm.yaml

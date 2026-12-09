@@ -62,29 +62,44 @@
   max_fail_percentage: 0
   vars:
     caller: "{{ groups['monitoring'] | first }}"
+    # The take-out command starts a slow call to this instance on the caller host, so that the call
+    # is in flight when the stop begins, a few seconds later, whatever the time that the role took
+    # to render before the take-out (Edge's ticket 33). The call lasts about 90 s, within the drain
+    # limit of 120 s.
+    v21_slow_call: [docker, run, --detach, --name, v21-slow, --network, bed-callers,
+                    --volume, "{{ hostvars[caller].bed_dir }}:/bed:ro", "{{ bed_python_image }}", python3,
+                    /bed/slow.py, /bed/callers-ca.crt, "{{ edge_internal_url | urlsplit('hostname') }}",
+                    "{{ internal_address }}:{{ edge_internal_url | urlsplit('port') }}", /projects/slow]
+    edge_take_out_command: "{{ [lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') ~ '/bed.sh', 'drain-calling',
+                               hostvars[caller].internal_address] + v21_slow_call }}"
   pre_tasks:
-    - name: A slow call to this instance, in flight when it stops
+    - name: No slow call of an earlier run
       ansible.builtin.command:
-        argv: [docker, run, --rm, --network, bed-callers, --volume, "{{ hostvars[caller].bed_dir }}:/bed:ro",
-               "{{ bed_python_image }}", python3, /bed/slow.py, /bed/callers-ca.crt,
-               "{{ edge_internal_url | urlsplit('hostname') }}",
-               "{{ internal_address }}:{{ edge_internal_url | urlsplit('port') }}", /projects/slow]
-      async: 300
-      poll: 0
+        argv: [docker, rm, --force, v21-slow]
       delegate_to: "{{ caller }}"
-      register: v21_slow
       changed_when: false
   roles:
     - edge
   post_tasks:
+    - name: The slow call ends
+      ansible.builtin.command:
+        argv: [docker, wait, v21-slow]
+      delegate_to: "{{ caller }}"
+      changed_when: false
+      timeout: 300
+
     - name: The slow call's answer
-      ansible.builtin.async_status:
-        jid: "{{ v21_slow.ansible_job_id }}"
+      ansible.builtin.command:
+        argv: [docker, logs, v21-slow]
       delegate_to: "{{ caller }}"
       register: v21_slow_done
-      until: v21_slow_done.finished
-      retries: 150
-      delay: 2
+      changed_when: false
+
+    - name: The slow call's container is removed
+      ansible.builtin.command:
+        argv: [docker, rm, v21-slow]
+      delegate_to: "{{ caller }}"
+      changed_when: false
 
     - name: When the instance started again
       ansible.builtin.shell: date -d "$(docker inspect --format '{{ '{{' }}.State.StartedAt{{ '}}' }}' edge)" +%s.%N
