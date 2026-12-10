@@ -22,3 +22,24 @@
 [submodule "services/search"]
 	path = services/search
 	url = ../contelys-cloud-search.git
+[submodule "services/projects"]
+	path = services/projects
+	url = ../contelys-cloud-projects.git
+[submodule "services/pages"]
+	path = services/pages
+	url = ../contelys-cloud-pages.git
+[submodule "services/components"]
+	path = services/components
+	url = ../contelys-cloud-components.git
+[submodule "services/assets"]
+	path = services/assets
+	url = ../contelys-cloud-assets.git
+[submodule "services/texts"]
+	path = services/texts
+	url = ../contelys-cloud-texts.git
+[submodule "services/billing-entitlements"]
+	path = services/billing-entitlements
+	url = ../contelys-cloud-billing-entitlements.git
+[submodule "services/event-center"]
+	path = services/event-center
+	url = ../contelys-cloud-event-center.git
