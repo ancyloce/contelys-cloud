@@ -214,6 +214,60 @@ _Avoid_: Upload on its own, transfer ticket, multipart upload
 A claim placed by a **Domain** on a **Content version**. Content keeps a version for as long as at least one hold claims it, and collects its bytes after the last one is released.
 _Avoid_: Lock, pin, retention policy
 
+### Pages
+
+**Page**:
+An authored content unit inside one **Project**, independent of any site path or **Release**.
+_Avoid_: Route, screen, document
+
+**Page envelope**:
+The versioned outer wrapper owned by Pages that preserves the editor's native data for one **Page revision**.
+_Avoid_: Schema, page body
+
+**Page revision**:
+An immutable, sequentially numbered saved state of a **Page**, created only by an explicit save.
+_Avoid_: Version, content version, release, draft
+
+**Page snapshot**:
+The sealed manifest of a **Page revision**, fixing its **Page envelope** bytes, metadata, rendering specification and exact dependency versions.
+_Avoid_: Backup, export
+
+**Save intent**:
+Pages' durable record of one explicit save request, from acceptance through upload and pinning to commit or abort.
+_Avoid_: Save job, save transaction, draft
+
+**Checkpoint**:
+A durable, repeatable boundary in Collaboration's editing history of a **Page** that an author can save as a **Page revision**.
+_Avoid_: Cut (use **Cut** for change history), autosave, draft
+
+**Private preview**:
+A short-lived, non-executable static render of one **Page revision**, readable only by authorized **Members** of its **Project**.
+_Avoid_: Draft preview, staging release
+
+**Page fact**:
+Pages' authoritative summary of one committed change to a **Page**, published for downstream projections.
+_Avoid_: Search record, index document
+
+**Change number**:
+A per-**Page** counter that rises with every saved **Page revision** and every lifecycle transition of that **Page**.
+_Avoid_: Revision (which rises only on saves), sequence
+
+**Source branch**:
+An identifier for one unbroken lineage of Pages' change history; a point-in-time restore starts a new one that is never reused.
+_Avoid_: Generation, epoch
+
+**Shard**:
+One fixed partition of an **Organization**'s change history, determined by a **Page**'s identifier and never changing.
+_Avoid_: Bucket, partition
+
+**Position**:
+The place of one **Page fact** within the ordered change history of one **Organization**, **Source branch** and **Shard**.
+_Avoid_: Offset, sequence
+
+**Cut**:
+The highest committed **Position** of every **Shard** for an **Organization** on its current **Source branch** at one moment.
+_Avoid_: Snapshot, watermark, collaboration cut
+
 ### Notifications
 
 **Notification**:
@@ -253,6 +307,56 @@ _Avoid_: Indexed, processed
 **Query visibility**:
 The state in which a query on the active index generation finds a page at a given revision.
 _Avoid_: Indexed, searchable
+
+### Billing
+
+**Plan**:
+A named set of **Plan limits** and commercial capabilities offered to an **Organization**, published as immutable **Plan revisions**.
+_Avoid_: Catalog, tier, subscription
+
+**Plan revision**:
+One immutable, versioned definition of a **Plan**'s limits and capabilities.
+_Avoid_: Plan version, policy
+
+**Plan binding**:
+The current assignment of one **Plan revision** to one **Organization**, or the unbound state before any plan is assigned.
+_Avoid_: Subscription, billing account, account
+
+**Plan limit**:
+The maximum quantity of a quota dimension that an **Organization**'s active **Plan revision** permits for new growth.
+_Avoid_: Soft limit, cap
+
+**Enforcement limit**:
+The ceiling that used plus reserved capacity must fit within; normally equal to the **Plan limit**, and held above it during an over-limit downgrade so existing commitments stay intact while growth is refused.
+_Avoid_: Hard limit, override
+
+**Commercial eligibility**:
+Billing Entitlements' decision on whether an **Organization**'s active **Plan binding** permits a capability, kept separate from resource **Role** authorization and capacity reservation.
+_Avoid_: Permission, authorization, admission
+
+**Quota reservation**:
+A **Domain**'s durable, tentative claim on capacity before its business decision commits, which ends either settled into a **Quota allocation** or aborted.
+_Avoid_: Participant, quota hold, lock
+
+**Quota allocation**:
+A settled, active capacity commitment bound to one owned resource such as a **Project** or a **Content version**, freed only by an **Allocation release**.
+_Avoid_: Reservation, usage entry
+
+**Allocation release**:
+The durable return of one **Quota allocation**'s capacity once its underlying resource is permanently retired or collected.
+_Avoid_: Release on its own (Publishing owns a **Release**), unhold
+
+**Payment record**:
+Billing Entitlements' durable record of one monetary payment in integer minor units with its currency and scale, whose outcome is pending, unknown, confirmed or definitively failed.
+_Avoid_: Charge, receipt, transaction
+
+**Refund record**:
+Billing Entitlements' durable record of one monetary refund against a confirmed **Payment record**, in the same currency and scale.
+_Avoid_: Credit, reversal
+
+**Refund reservation**:
+The portion of a confirmed **Payment record**'s refundable balance reserved by accepted, unresolved **Refund records** so concurrent or uncertain refunds cannot over-refund.
+_Avoid_: Refund hold, lock
 
 ### Versions
 
