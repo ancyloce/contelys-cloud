@@ -43,3 +43,6 @@
 [submodule "services/event-center"]
 	path = services/event-center
 	url = ../contelys-cloud-event-center.git
+[submodule "services/sites"]
+	path = services/sites
+	url = ../contelys-cloud-sites.git
