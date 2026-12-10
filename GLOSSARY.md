@@ -142,6 +142,18 @@ _Avoid_: Permission, binding, grant
 An offer to the person behind one email address of one role on one scope of an organization.
 _Avoid_: Invite link, invite token
 
+**Project**:
+The container, inside one **Organization**, of sites and of the content that they are built from. A project belongs to exactly one organization.
+_Avoid_: Workspace, tenant, folder
+
+**Project creation**:
+Projects' durable record of one request to create a **Project**, from the moment the request is accepted until the project is activated or the creation is abandoned.
+_Avoid_: Operation on its own, saga, workflow
+
+**Project activation**:
+Projects' decision that a pending **Project** is usable, taken once its scope, its quota and its content space are confirmed, and never reversed.
+_Avoid_: Activation on its own (Publishing activates a release), provisioning
+
 ### Messaging
 
 **Event**:
@@ -151,6 +163,26 @@ _Avoid_: Message, worker event
 **Event family**:
 The events about one kind of thing in one domain, published on one topic and ordered by that thing's identifier.
 _Avoid_: Event stream, and "topic" for the family itself
+
+**Event Center**:
+The domain that records every topic and subscription with its owning domain, applies each topic's configuration, and keeps the ledger of dead letters and replays.
+_Avoid_: Event bus, broker, message center
+
+**Subscription**:
+One domain's named reading of one event family, with a consumer group, an inbox and dead letters of its own.
+_Avoid_: Registration, consumer, listener
+
+**Catalog**:
+The topics and subscriptions that the domains declare, each with its owning domain, which Event Center applies and compares with what the brokers hold.
+_Avoid_: Registry, topic list
+
+**Dead letter**:
+A record that a subscription could not read, set aside with its origin so that the records after it are not held up.
+_Avoid_: Failed event, poison message, DLQ
+
+**Replay**:
+Handing one record of a topic to one subscription again, with its event's identity unchanged. An operator starts it in the subscribing domain, and Event Center records it.
+_Avoid_: Redelivery, resend, republish
 
 **Job**:
 A unit of work requested by a domain and performed by exactly one worker.
@@ -199,6 +231,28 @@ _Avoid_: Retry, try
 **Uncertain send**:
 A send attempt that ended without a reply from the mail server that decides whether it accepted the message.
 _Avoid_: Failed send, lost email, unknown
+
+### Search
+
+**Search projection**:
+Search's copy of what may be searched of one saved page, derived from Pages' facts and rebuildable from them.
+_Avoid_: Index document, search record
+
+**Index generation**:
+One complete build of the search projections. One generation is active and serves queries.
+_Avoid_: Index version, epoch
+
+**Rebuild**:
+Writing a new index generation from Pages' history while the active one keeps serving.
+_Avoid_: Reindex, backfill
+
+**Indexing acceptance**:
+Search's durable record that it has received a change to a page.
+_Avoid_: Indexed, processed
+
+**Query visibility**:
+The state in which a query on the active index generation finds a page at a given revision.
+_Avoid_: Indexed, searchable
 
 ### Versions
 
