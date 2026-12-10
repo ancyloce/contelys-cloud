@@ -360,6 +360,10 @@ _Avoid_: Refund hold, lock
 
 ### Versions
 
+**Publication candidate**:
+A complete, private site build prepared for a publisher’s decision. Reviewing it does not make it a **Release**.
+_Avoid_: Private preview (a single page revision), unpublished release
+
 **Release**:
 An immutable, published build of a site, owned by Publishing.
 _Avoid_: Using "release" for a version of the product itself
