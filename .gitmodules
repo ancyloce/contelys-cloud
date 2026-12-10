@@ -19,3 +19,6 @@
 [submodule "services/content"]
 	path = services/content
 	url = ../contelys-cloud-content.git
+[submodule "services/search"]
+	path = services/search
+	url = ../contelys-cloud-search.git
