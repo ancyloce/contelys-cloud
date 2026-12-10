@@ -46,3 +46,6 @@
 [submodule "services/sites"]
 	path = services/sites
 	url = ../contelys-cloud-sites.git
+[submodule "services/publishing"]
+	path = services/publishing
+	url = ../contelys-cloud-publishing.git
