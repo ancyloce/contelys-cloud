@@ -33,3 +33,41 @@ Only the owner of the repository writes history, here and in every sub-repositor
 ## Agent Workflow
 
 Trace the behavior and owning invariants before editing. Use Semble search to locate implementations; navigate directly to returned files. Check `git status` before work, avoid overwriting concurrent changes, and leave Git staging, commits, and pushes to the repository owner. Report material changes, proof, and unresolved risks.
+
+## Engineering Rules
+
+### Design & Scope
+
+- **Laziness protocol.** Bias to deletion and the smallest change that solves the problem.
+- **Experience first.** Optimize for the user's or operator's result over implementation convenience.
+- **Foundational thinking.** Name the core data structures before writing logic.
+- **Subtract before you add.** Delete obsolete adapters first, then design around what remains.
+- **Redesign from first principles.** When a requirement clashes with the current shape, integrate it as if it had been there from day one instead of layering workarounds.
+- **Exhaust the design space.** On non-trivial or ambiguous design choices, build two or three competing prototypes and pick from evidence.
+- **Outcome-oriented execution.** Converge directly on the target design without throwaway compatibility layers in internal code. Published cross-deployable contracts remain additive-only under ADR 0032 and ADR 0057.
+
+### Structure & Invariants
+
+- **Minimize reader load.** Collapse unnecessary layers, pass-through wrappers, and hidden state while keeping the mandatory service layers in `docs/LAYOUT.md`.
+- **Model the domain.** Encode repeated rules in one structure instead of scattered conditionals.
+- **Boundary discipline.** Validate at the boundary and trust internal types.
+- **Type system discipline.** Make illegal states unrepresentable with types.
+- **Make operations idempotent.** Design handlers, scripts, and deployments so retries converge on the same end state.
+- **Migrate callers then delete legacy APIs.** Finish migrating every caller and delete a legacy internal API in one wave. Published cross-deployable contracts follow ADR 0032 and ADR 0057 instead.
+
+### Debugging & Verification
+
+- **Fix root causes.** Reproduce the failure and trace it to the underlying cause before changing code.
+- **Attack the premise.** When fixes keep failing, write down the shared assumption behind the failed attempts and test it directly.
+- **Sequence work into verifiable units.** End each small unit with a check before starting the next.
+- **Test behavior, not implementation.** Assert observable caller, neighbor, or operator behavior at the seam so refactors keep tests green.
+- **Prove it works.** Run the real flow and show the actual observed output (using `--outputStyle=static --skip-nx-cache` for Nx targets), rather than a build log or summary count.
+- **Explain the number.** Before reporting a benchmark or performance figure, run `/benchmark-checklist` when available and state what limits the measurement.
+
+### Execution & Tooling
+
+- **Separate before serializing shared state.** Isolate concurrent attempts in their own worktrees instead of coordinating through locks.
+- **Guard the context window.** Route bulk reading and broad exploration to subagents and return only distilled findings.
+- **Never block on the human.** Proceed on reversible working-tree work and show the result. Pause only for irreversible actions and owner-only gates: Git history writes, deleting untracked documents outside Git (`docs/` or `.scratch/`), and unresolved ADR conflicts.
+- **Build the lever.** Turn repeatable manual steps into a script so a reviewer can rerun them.
+- **Encode lessons in structure.** Turn repeated corrections into a lint rule, type check, hook, or script instead of relying on prose alone.
