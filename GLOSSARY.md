@@ -154,6 +154,10 @@ _Avoid_: Operation on its own, saga, workflow
 Projects' decision that a pending **Project** is usable, taken once its scope, its quota and its content space are confirmed, and never reversed.
 _Avoid_: Activation on its own (Publishing activates a release), provisioning
 
+**Project abandonment**:
+Projects’ final decision that a pending **Project** will not become usable. It ends the **Project creation**, not necessarily the work of releasing what was prepared for it.
+_Avoid_: Cancellation, deletion, cleanup complete
+
 ### Messaging
 
 **Event**:
@@ -214,6 +218,64 @@ _Avoid_: Upload on its own, transfer ticket, multipart upload
 A claim placed by a **Domain** on a **Content version**. Content keeps a version for as long as at least one hold claims it, and collects its bytes after the last one is released.
 _Avoid_: Lock, pin, retention policy
 
+### Assets
+
+**Asset**:
+A **Project**'s lasting identity for page material, including replacement files that share one history of **Asset usage rights**. Originals that need independently active licenses are separate assets.
+_Avoid_: Content object, upload
+
+**Asset revision**:
+An immutable authored state of an **Asset**, fixing its original **Content version** and rendering metadata. Its identity survives changes to the rights governing its use.
+_Avoid_: Content version, rights version
+
+**Asset variant**:
+A rendition of an **Asset revision** for a particular size or format, distinct from the original.
+_Avoid_: Revision, replacement
+
+**Asset usage rights**:
+The terms governing which material from an **Asset** may be used, for what purpose, where and for how long. The current terms apply to new requests, even for an older **Asset revision**.
+_Avoid_: Project role, approval
+
+**Asset approval**:
+A Publisher’s affirmative review of a particular **Asset revision** and its selected outputs for one purpose under one version of its **Asset usage rights**.
+_Avoid_: Rights declaration, upload completion, publication
+
+### Components
+
+**Component version**:
+An immutable edition of a reusable page component in one **Project**, with its source and dependencies fixed. It exists whether or not it has been approved for use.
+_Avoid_: Release, page revision
+
+**Component certification**:
+The recorded decision on whether one exact build of a **Component version** meets a particular policy for a stated use. Withdrawing an approval ends its eligibility without changing the original decision.
+_Avoid_: Build success, publication
+
+**Component catalog**:
+The versions offered to authors in one **Project**, each under its active **Component certification** for the current policy. Absence from the component catalog does not by itself invalidate a saved reference.
+_Avoid_: Catalog on its own (Event Center owns the **Catalog**), latest version
+
+### Texts
+
+**Reusable text**:
+Wording, a template, or an ordered composition maintained once in a **Project** for use in more than one place.
+_Avoid_: Page-local copy, Content object
+
+**Text version**:
+One immutable edition of a **Reusable text** in one language, with its dependencies fixed. A translated edition identifies the exact source edition it translates.
+_Avoid_: Content version, page revision
+
+**Text approval**:
+A Publisher’s affirmative decision that one **Text version** may be used as output for a stated purpose. It is not approval of a language, a site, or every value a template could render.
+_Avoid_: Save, translation complete, release
+
+**Text placement**:
+One use of a **Text version** at a particular place in a **Page snapshot**, with its language and template values fixed. A second use of the same wording is a separate placement.
+_Avoid_: Text version, dependency on its own
+
+**Publication input claim**:
+Texts’ record that every use of a **Text version** rendered by one publication attempt had the required **Text approval** when admitted.
+_Avoid_: Release, approval of a site, reusable permission
+
 ### Pages
 
 **Page**:
@@ -267,6 +329,36 @@ _Avoid_: Offset, sequence
 **Cut**:
 The highest committed **Position** of every **Shard** for an **Organization** on its current **Source branch** at one moment.
 _Avoid_: Snapshot, watermark, collaboration cut
+
+### Sites
+
+**Site**:
+A set of routes, navigation and settings in one **Project**, authored independently of another site that refers to the same **Page**.
+_Avoid_: Project, hostname, release
+
+**Site creation**:
+Sites' lasting record of one approved request for a **Site**, including whether that site is ready for use. Repeating the request does not create another site.
+_Avoid_: Registration on its own, site name
+
+**Site route**:
+A path in a **Site** that identifies a **Page** or redirects to another **Site route**. A route keeps its identity when its path changes.
+_Avoid_: Page, route fragment
+
+**Site revision**:
+One saved state of a **Site**'s structure, including its routes, navigation and settings, but not the contents or revisions of its pages.
+_Avoid_: Release, page revision
+
+**Site snapshot**:
+The fixed representation of one **Site revision**, independent of later edits to the site.
+_Avoid_: Latest draft, page snapshot
+
+**Site revision hold**:
+Publishing's claim that Sites must keep a particular **Site snapshot** available. It does not protect a **Page revision** or **Content version**.
+_Avoid_: Hold on its own (a claim on a **Content version**)
+
+**Domain intent**:
+The hostname an author intends to use for a **Site**. It is neither proof of control of the hostname nor a binding to the site.
+_Avoid_: Bound domain, live hostname
 
 ### Notifications
 
