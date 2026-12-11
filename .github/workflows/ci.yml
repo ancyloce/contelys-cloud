@@ -35,12 +35,11 @@ jobs:
         run: node tools/structure-check.mjs
       # The steps after the structure check run also when it fails, so that they still report. The
       # check lists the findings that wait for the owner of the repository without failing on them.
-      - name: Tests of the structure check
+      # Node expands the quoted patterns, so a new test file runs without a change to this step. The
+      # hooks' tests need jq and Go, which the image and the step above provide.
+      - name: Tests of the scripts under tools/ and of the agent hooks
         if: ${{ !cancelled() }}
-        run: node --test tools/structure-check.test.mjs
-      - name: Tests of the other scripts under tools/
-        if: ${{ !cancelled() }}
-        run: node --test tools/doc-check.test.mjs tools/docs-stage.test.mjs tools/repo-status.test.mjs tools/git-hooks/pre-commit.test.mjs
+        run: node --test "tools/**/*.test.mjs" ".claude/hooks/*.test.mjs"
       # The image ubuntu-24.04 pins Docker 28.0.4, which can give one host port both to a mapping on
       # 127.0.0.1 and to one on 0.0.0.0 (moby/moby#50054), so Edge's scenarios could not start their
       # containers: "address already in use" (run 45649147899). Edge's own pipeline runs the same
