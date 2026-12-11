@@ -32,8 +32,10 @@ contelys-cloud/                          the parent repository: the Nx workspace
 │   └── <feature-slug>/
 │       ├── spec.md                      the spec of the feature
 │       └── issues/                      one file per issue
-├── CLAUDE.md                            instructions for AI coding agents
+├── AGENTS.md                            shared repository and engineering rules for AI coding agents
+├── CLAUDE.md                            Claude Code extensions importing AGENTS.md
 ├── CODEOWNERS                           the owning team of each path the parent repository holds
+├── CODING_STANDARDS.md                  Standards review rules for diffs across Contelys
 ├── GLOSSARY.md                          the one glossary
 ├── nx.json                              Nx settings
 ├── package.json                         build tooling only: pins Nx
@@ -162,7 +164,9 @@ contelys-cloud-<slug>/                   mounted at services/<slug>/, platform/<
 | `tools/` | Repository-level scripts. The structure check is `tools/structure-check.mjs`, and `tools/structure-check.test.mjs` tests it. `tools/git-hooks/pre-commit` runs the structure check before a commit that changes a submodule pointer, `version-manifest.yaml`, `.gitmodules`, the check or this standard, and `tools/repo-status.mjs` prints the state of every sub-repository. |
 | `.github/workflows/ci.yml` | The CI workflow. It runs the structure check, its tests and `nx affected`. |
 | `.scratch/` | The issue tracker: one directory per feature, with its spec and its issues. It is committed. |
-| `CLAUDE.md` | Instructions for AI coding agents. |
+| `AGENTS.md` | Shared repository, workflow, and engineering rules for AI coding agents. |
+| `CLAUDE.md` | Claude Code extensions importing `AGENTS.md`. |
+| `CODING_STANDARDS.md` | Standards review rules and binding references applied to diffs across Contelys. |
 | `.claude/settings.json` | Settings for AI coding agents that everyone shares. It enables the Nx plugin for agents. |
 
 ## Projects
@@ -528,7 +532,7 @@ The `build` command discards its output with `-o /dev/null`. Without it, `go bui
 | `deploy/`, `tools/`, `.github/` and `.claude/` | The platform team |
 | The root files `.gitattributes`, `.gitignore`, `.gitmodules`, `CODEOWNERS`, `nx.json`, `package.json`, `package-lock.json` and `version-manifest.yaml` | The platform team |
 
-`docs/`, `GLOSSARY.md`, `CLAUDE.md` and `.scratch/` have no owner line.
+`docs/`, `GLOSSARY.md`, `AGENTS.md`, `CLAUDE.md`, `CODING_STANDARDS.md` and `.scratch/` have no owner line.
 
 ~~~text
 /deploy/     @contelys/platform
@@ -562,7 +566,7 @@ node_modules/
 /.scratch/
 ~~~
 
-The `.gitignore` of every sub-repository holds `/docs/` and `/.scratch/` beside the entries of its language. The documents live only in the working copy, and `CLAUDE.md` names their backup outside the repository.
+The `.gitignore` of every sub-repository holds `/docs/` and `/.scratch/` beside the entries of its language. The documents live only in the working copy, and `AGENTS.md` (imported by `CLAUDE.md`) names their backup outside the repository.
 
 **`.gitattributes`** forces LF line endings, because the files are rendered onto Linux hosts and a clone with `core.autocrlf=true` would otherwise check them out with CRLF. The parent repository and every sub-repository carry the file with this content:
 
