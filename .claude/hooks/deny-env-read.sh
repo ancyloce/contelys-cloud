@@ -1,6 +1,6 @@
 #!/bin/sh
 # PreToolUse hook for Bash: never read a .env file or print a process's environment, because they
-# hold secrets (CLAUDE.md, "Shell conventions"). It refuses a command that names a .env file, or
+# hold secrets. It refuses a command that names a .env file, or
 # that would print a process's or a container's environment, where env_file values end up. The
 # JavaScript identifiers process.env and import.meta.env pass. Adapted from the owner's user-level
 # hook ~/.claude/hooks/deny-env-read.sh, written for another repository on 2026-10-25.
@@ -31,7 +31,7 @@ elif printf '%s' "$scrub" | grep -Eq 'exec[^|;&]*[[:space:]]env([[:space:]]|"|'"
   reason="exec env prints a container environment"
 fi
 if [ -n "$reason" ]; then
-  jq -cn --arg r "Refused by the rule against reading secrets (CLAUDE.md, \"Shell conventions\"): $reason." \
+  jq -cn --arg r "Refused, because a .env file and a process's environment hold secrets: $reason." \
     '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
 fi
 exit 0

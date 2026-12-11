@@ -9,13 +9,13 @@ argument-hint: <path to the ticket file>
 
 Work the ticket at `$ARGUMENTS`, one ticket of one deployable under `<deployable>/.scratch/<feature>/issues/<NN>-<slug>.md`, from claim to hand-over. If no path was given, ask for it.
 
-`CLAUDE.md` holds the rules, and each step names the section it follows instead of repeating it. The deployable's plan (`<deployable>/docs/PLANS.md`, section "How an agent works a ticket") holds its target names, its seam record and its tracks, and wins on those. Where that section says a background session cannot work a ticket, the staging route of `CLAUDE.md` has replaced it: in a background session, read [background.md](background.md) before step 1.
+`AGENTS.md` holds the rules of the repository, and each step below adds what only a ticket needs. The deployable's plan (`<deployable>/docs/PLANS.md`, section "How an agent works a ticket") holds its target names, its seam record and its tracks, and wins on those. Where that section says a background session cannot work a ticket, the staging route of `AGENTS.md` has replaced it: in a background session, read [background.md](background.md) before step 1.
 
 Only the owner writes Git history, so every step leaves its work in the working tree and the hand-over is a change list.
 
 ## 1. Claim
 
-Run the checks of `CLAUDE.md` "Parallel sessions" for every repository the ticket touches, then read the ticket's `**Status:**` and `**Blocked by:**` lines. Unless the prompt hands you the ticket anyway, as for the fixes after the owner's commit, stop and go to step 7 when any of these holds:
+For every repository the ticket touches, run `node tools/repo-status.mjs`, `git -C <repository> log -5` and `find <directory> -mmin -60`, and run `ListAgents`: ask a busy session on the same deployable with `SendMessage` which tickets and files it holds. A ticket whose files another session changed in the last hour is that session's. Then read the ticket's `**Status:**` and `**Blocked by:**` lines. Unless the prompt hands you the ticket anyway, as for the fixes after the owner's commit, stop and go to step 7 when any of these holds:
 
 - another session's `**Claimed by:**` line is on the ticket, or a busy peer holds its files;
 - the status is not `ready-for-agent`;
@@ -66,7 +66,7 @@ Use the `code-review` skill once, and give it:
 - **The spec.** The ticket and the sections of the spec that it names.
 - **The standards.** `docs/LAYOUT.md`, sections "Structure of a domain service" and "Dependencies", and the deployable's own decision records.
 
-Record the findings in the ticket as `CLAUDE.md` "Review findings and links" says, once both axes have reported and before any fix.
+Once both axes have reported, and before any fix, write every finding under the ticket's "Comments" with its axis, Standards or Spec, the date and your session. Ticket numbers repeat across deployables, and the ticket outlives the conversation, so step 6 works from that list.
 
 Done when every finding of both axes stands in the ticket's "Comments".
 
@@ -79,7 +79,11 @@ Then bring the records in line:
 - Tick each criterion, and add a dated entry under "Comments" with your session and the place of each piece of evidence.
 - Set the status in the ticket and in its row of the milestone file. When your part is done and the owner's remains (the commit, the push and its green CI run, a tag, a decision record to accept), the status is `ready-for-human`, and "Comments" lists what it waits for. It becomes `resolved` once nothing remains for anyone. Remove your claim when the ticket leaves your hands.
 - When an estimate or a predecessor changed, change the ticket, its row, the milestone's status line and the plan's totals together.
-- Refresh the backup of the documents with the command in `CLAUDE.md` "Repository rules".
+- Refresh the backup of the documents from the root of the parent repository:
+
+  ```sh
+  find . \( -name node_modules -o -name .nx -o -name .git -o -path ./.claude/worktrees \) -prune -o -type d \( -name docs -o -name .scratch \) -print | rsync -ar --files-from=- ./ /root/backup/contelys-cloud/
+  ```
 
 Done when the ticket, the milestone file and the plan agree with each other and with the evidence.
 

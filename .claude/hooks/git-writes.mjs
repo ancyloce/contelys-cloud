@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// PreToolUse hook for Bash: only the owner of the repository writes history (CLAUDE.md,
-// "Repository rules"). It refuses the Git commands that stage, commit, stash, reset, merge,
+// PreToolUse hook for Bash: only the owner of the repository writes history (AGENTS.md). It refuses the Git commands that stage, commit, stash, reset, merge,
 // rebase, cherry-pick, revert, create or delete a tag, force a branch to move, or push, and the
 // GitHub CLI commands that do the same on GitHub: merging a pull request, a release's tag,
 // syncing a fork, and API writes to Git data, file contents and merges. Everything else passes,
@@ -136,7 +135,7 @@ function main() {
   const refused = input.tool_name === 'Bash' ? refusedCommand(input.tool_input?.command ?? '') : null
   if (refused) {
     console.error(`Blocked: "${refused}" writes history. Only the owner of the repository stages, commits, ` +
-      'tags, merges and pushes (CLAUDE.md, "Repository rules"). Leave the change unstaged, report the ' +
+      'tags, merges and pushes (AGENTS.md). Leave the change unstaged, report the ' +
       'changed files and propose the commit message.')
     process.exit(2)
   }

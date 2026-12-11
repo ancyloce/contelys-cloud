@@ -91,7 +91,7 @@ test('reports the findings of go vet for the package', (t) => {
   const dir = tree(t, { 'go.mod': goMod, 'check.go': vetFinding })
   const { code, err } = run(path.join(dir, 'check.go'))
   assert.equal(code, 2)
-  assert.match(err, /go vet reports/)
+  assert.match(err, /go vet reports for the package in .*\. A build error of a change that still spans other files waits/)
   assert.match(err, /Printf/)
 })
 

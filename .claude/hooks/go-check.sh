@@ -47,7 +47,7 @@ if [ -n "$module" ] && [ -f "$module/go.mod" ]; then
   tags=$(sed -n 's|^//go:build ||p' "$f" | head -n 1 | tr -c 'A-Za-z0-9_.!' '\n' |
     grep -E '^[A-Za-z_][A-Za-z0-9_.]*$' | grep -v -E '^(ignore|go1(\.[0-9]+)*)$' | paste -s -d, -)
   if ! vet=$(cd "$dir" && GOWORK=off go vet -tags "$tags" . 2>&1); then
-    report "go vet reports for the package in $dir:
+    report "go vet reports for the package in $dir. A build error of a change that still spans other files waits until the change is complete:
 $vet"
   fi
   # Each deployable's lint runs its own comment check, whose lines name a file by its path in the
