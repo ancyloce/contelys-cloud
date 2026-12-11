@@ -1,7 +1,8 @@
 // Checks Markdown documents for the mistakes that review rounds kept finding: a code fence that is
 // never closed, a second title or a skipped heading level, a table row with the wrong number of cells
 // or an escaped pipe, a semicolon in a Mermaid sequence message, a relative link to a missing file,
-// and a citation of a decision record that does not exist ("ADR 0045", "Edge ADR 0003").
+// and a citation of a decision record that does not exist ("ADR 0045", "Edge ADR 0003"). In a ticket,
+// .scratch/<feature>/issues/<number>-<slug>.md, it also checks the status line and the claim line.
 //
 //   node tools/doc-check.mjs <file>...           findings on stdout, exit code 1 if there are any
 //   node tools/doc-check.mjs --as <path> <file>  checks a staged copy as if it lived at <path>, a
@@ -11,7 +12,7 @@
 //                                                this repository, in one of its worktrees or not
 //                                                ending in .md passes
 //
-// A document under docs/archive/ keeps its original links and citations, so neither is checked there.
+// A document under docs/archive/ is kept unchanged, so nothing is checked there.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +28,14 @@ const CITATION = /((?:[A-Z][A-Za-z]* )*)ADR (\d{4})\b/g;
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const MERMAID_ENTITY = /#\w+;/g;
 const WORKTREES = path.join('.claude', 'worktrees');
+// A ticket of the tracker, here or in a sub-repository. Its status is a triage label or a state of
+// docs/agents/issue-tracker.md, as AGENTS.md lists them.
+const TICKET = /(^|\/)\.scratch\/[^/]+\/issues\/\d+-[^/]+\.md$/;
+const STATUSES = ['needs-triage', 'needs-info', 'ready-for-agent', 'ready-for-human', 'wontfix', 'claimed', 'resolved'];
+const CLOSED = ['resolved', 'wontfix'];
+const STATUS_LINE = /^\*\*Status:\*\*\s*([\w-]*)/;
+const CLAIM_LINE = /^\*\*Claimed by:\*\*/;
+const CLAIM = /^\*\*Claimed by:\*\* [0-9a-f]{8}, \d{4}-\d{2}-\d{2}(?: |$)/;
 const USAGE = 'usage: node tools/doc-check.mjs [--hook] [--as <path>] <file>...\n';
 
 // Inline code is literal text: a link or a citation inside it is not one.
@@ -72,7 +81,7 @@ export function checkDocument(text, { file, root }) {
   const findings = [];
   const report = (line, message) => findings.push({ line, message });
   const relative = path.relative(root, file).split(path.sep).join('/');
-  const archived = /(^|\/)docs\/archive\//.test(relative);
+  if (/(^|\/)docs\/archive\//.test(relative)) return findings;
   const records = new Map();
   const recordExists = (dir, number) => {
     if (!records.has(dir)) {
@@ -85,6 +94,7 @@ export function checkDocument(text, { file, root }) {
     return records.get(dir).some((name) => name.startsWith(`${number}-`) && name.endsWith('.md'));
   };
 
+  const ticket = TICKET.test(relative) ? { statuses: [], claims: [] } : undefined;
   let fence;
   let table;
   let titles = 0;
@@ -140,7 +150,12 @@ export function checkDocument(text, { file, root }) {
       table = undefined;
     }
 
-    if (archived) return;
+    if (ticket) {
+      const status = STATUS_LINE.exec(line);
+      if (status) ticket.statuses.push({ number, value: status[1] });
+      if (CLAIM_LINE.test(line)) ticket.claims.push({ number, line });
+    }
+
     const prose = withoutCode(line);
     const targets = [...prose.matchAll(INLINE_LINK)].map((match) => match[1]);
     const definition = REFERENCE_DEFINITION.exec(prose);
@@ -160,7 +175,20 @@ export function checkDocument(text, { file, root }) {
     }
   });
   if (fence) report(fence.line, 'this code fence is never closed');
-  return findings;
+  if (ticket) {
+    const [status, ...repeated] = ticket.statuses;
+    if (!status) report(1, `a ticket needs a line "**Status:** <status>" with one of ${STATUSES.join(', ')}`);
+    else if (!STATUSES.includes(status.value)) report(status.number, `the status "${status.value}" is none of ${STATUSES.join(', ')}`);
+    for (const extra of repeated) report(extra.number, 'a second "**Status:**" line: a ticket has one status');
+    ticket.claims.forEach((claim, index) => {
+      if (index > 0) report(claim.number, 'a second "**Claimed by:**" line: one session holds a ticket');
+      if (!CLAIM.test(claim.line)) {
+        report(claim.number, 'a claim reads "**Claimed by:** <first eight characters of the session id>, <date as YYYY-MM-DD>"');
+      }
+      if (status && CLOSED.includes(status.value)) report(claim.number, `a ${status.value} ticket keeps no claim: remove this line`);
+    });
+  }
+  return findings.sort((a, b) => a.line - b.line);
 }
 
 // The hook checks only this repository's own Markdown files. A worktree holds no documents, so its

@@ -21,6 +21,14 @@ const DEPLOYABLE_PARENTS = ['services', 'platform', 'apps'];
 const WORKERS = 'workers';
 const SANDBOXES = 'platform/workers/sandboxes';
 const NEVER_TRACKED = ['go.work', 'go.work.sum'];
+// The directories of the documents, which stay out of Git here and in every sub-repository. The
+// standard is the one document that is tracked, because this check reads it in CI.
+const DOCUMENT_DIRECTORIES = ['docs', '.scratch'];
+const PACKAGE = 'package.json';
+const NX_CONFIGURATION = 'nx.json';
+const INSTRUCTION_FILES = ['CLAUDE.md', 'AGENTS.md'];
+// The start of the block that "nx configure-ai-agents" writes into an instruction file.
+const NX_BLOCK = /<!--\s*nx configuration start\s*-->/;
 const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules', '.nx']);
 
 const isDeployable = (project) => DEPLOYABLE_PARENTS.includes(project.dir.split('/')[0]);
@@ -42,6 +50,21 @@ export function readProjects(root) {
   }
   if (projects.length === 0) throw new Error(`the "Projects" table of ${STANDARD} has no rows`);
   return projects;
+}
+
+// The table under "Nx" in the standard is the list of target names. Nothing is repeated here.
+export function readTargetNames(root) {
+  const lines = readFileSync(path.join(root, STANDARD), 'utf8').split(/\r?\n/);
+  const start = lines.indexOf('### Nx');
+  if (start === -1) throw new Error(`${STANDARD} has no "### Nx" section`);
+  const names = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line.startsWith('## ') || line.startsWith('### ')) break;
+    const row = line.match(/^\| `([^`]+)` \|/);
+    if (row) names.push(row[1]);
+  }
+  if (names.length === 0) throw new Error(`the table of targets under "Nx" in ${STANDARD} has no rows`);
+  return names;
 }
 
 // Parses one flow mapping of the manifest, such as {version: null, digest: "sha256:..."}.
@@ -224,7 +247,7 @@ function readCodeowners(root) {
 // than for a fix: CODEOWNERS, which step 4 of "Applying the standard" adds, and a deployable that
 // is neither mounted nor committed, which step 6 mounts. Pending findings do not fail the check.
 // The second argument comes from Git, and the tests pass their own: the tracked files that
-// statement 6 forbids, the submodule pointers by project directory, the project directories that
+// statements 6 and 14 judge, the submodule pointers by project directory, the project directories that
 // hold committed files of the parent repository, a function that gives the commit a version tag
 // names in the sub-repository mounted at a directory, or null, and a function that tells whether a
 // commit of that sub-repository holds a file, or null when the sub-repository lacks the commit.
@@ -347,9 +370,22 @@ export function checkStructure(root, { trackedFiles, pointers, tagCommit, hasFil
     }
   }
 
-  // 6. No go.work or go.work.sum file is tracked.
+  // The sub-repositories that are checked out, each with the commit that its pointer names. One
+  // without a pointer has no commit to judge, and a commit that the sub-repository lacks is
+  // reported by statement 12.
+  const pointed = (submodules ?? [])
+    .map((entry) => entry.path)
+    .filter((dir) => dir && isDirectory(dir) && readdirSync(at(dir)).length > 0 && pointers[dir]);
+  const inCommitOf = (dir) => `${pointers[dir]}, the commit that the submodule pointer of ${dir} names`;
+
+  // 6. No go.work or go.work.sum file is tracked, here or at the root of a sub-repository.
   for (const file of trackedFiles) {
     if (NEVER_TRACKED.includes(path.posix.basename(file))) fail(6, `${file} is tracked`);
+  }
+  for (const dir of pointed) {
+    for (const name of NEVER_TRACKED) {
+      if (hasFileAt(dir, pointers[dir], name)) fail(6, `${dir}/${name} is tracked in ${inCommitOf(dir)}`);
+    }
   }
 
   // 7. The submodule pointer of a sub-repository with a version in the manifest is the commit
@@ -470,6 +506,77 @@ export function checkStructure(root, { trackedFiles, pointers, tagCommit, hasFil
     }
   }
 
+  // 13. Every target has one of the names that the table under "Nx" fixes, and is an explicit
+  // command (rules 1 and 4 under "Nx"). A project.json that statement 2 could not read is left to it.
+  const targetNames = readTargetNames(root);
+  for (const project of projects) {
+    const targets = projectFiles.get(project.name)?.targets;
+    if (targets === undefined) continue;
+    const file = `${project.dir}/project.json`;
+    if (targets === null || typeof targets !== 'object' || Array.isArray(targets)) {
+      fail(13, `${file} has targets that are not a mapping of names`);
+      continue;
+    }
+    for (const [name, target] of Object.entries(targets)) {
+      if (!targetNames.includes(name)) {
+        fail(13, `${file} has the target "${name}", which is none of ${targetNames.join(', ')}`);
+      } else if (typeof target?.command !== 'string' || target.command.trim() === '' || 'executor' in target) {
+        fail(13, `${file} has the target "${name}", which is not an explicit command: give it a "command" and no "executor"`);
+      }
+    }
+  }
+
+  // 14. No document is tracked but the standard. Documents live in the working copy and its backup,
+  // here and in every sub-repository, so a tracked one is a second copy that goes stale.
+  for (const file of trackedFiles) {
+    const isDocument = DOCUMENT_DIRECTORIES.some((dir) => file.startsWith(`${dir}/`));
+    if (isDocument && file !== STANDARD) fail(14, `${file} is tracked, but of the documents only ${STANDARD} is`);
+  }
+  for (const dir of pointed) {
+    for (const documents of DOCUMENT_DIRECTORIES) {
+      if (hasFileAt(dir, pointers[dir], documents)) fail(14, `${dir}/${documents}/ is tracked in ${inCommitOf(dir)}`);
+    }
+  }
+
+  // 15. Nx is the only dependency of the root and is pinned to one exact version (rule 8 under
+  // "Nx"), no plugin or generator is configured (rule 3), and no instruction file carries the
+  // block that "nx configure-ai-agents" writes.
+  const readObject = (file) => {
+    let json = null;
+    if (!isFile(file)) fail(15, `${file} does not exist`);
+    else {
+      try {
+        json = JSON.parse(readFileSync(at(file), 'utf8'));
+      } catch {
+        fail(15, `${file} is not valid JSON`);
+      }
+    }
+    return json;
+  };
+  const rootPackage = readObject(PACKAGE);
+  if (rootPackage) {
+    const dependencies = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'].flatMap((kind) =>
+      Object.entries(rootPackage[kind] ?? {}),
+    );
+    for (const [name] of dependencies) {
+      if (name !== 'nx') fail(15, `${PACKAGE} depends on ${name}, but Nx is the only dependency of the root`);
+    }
+    const version = dependencies.find(([name]) => name === 'nx')?.[1];
+    if (version === undefined) fail(15, `${PACKAGE} does not depend on nx`);
+    else if (!/^\d+\.\d+\.\d+$/.test(version)) fail(15, `${PACKAGE} gives nx the version "${version}" instead of one exact version`);
+  }
+  const nx = readObject(NX_CONFIGURATION);
+  if (nx) {
+    for (const key of ['plugins', 'generators']) {
+      if (Object.keys(nx[key] ?? {}).length > 0) fail(15, `${NX_CONFIGURATION} configures ${key}, but every target is an explicit command`);
+    }
+  }
+  for (const file of INSTRUCTION_FILES) {
+    if (isFile(file) && NX_BLOCK.test(readFileSync(at(file), 'utf8'))) {
+      fail(15, `${file} carries the block that "nx configure-ai-agents" writes, which the standard overrides: remove it`);
+    }
+  }
+
   return { failures, pending };
 }
 
@@ -559,7 +666,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   for (const dir of checkedOut.map(withoutTrailingSlash)) console.log(`judged as checked out: ${dir} ${pointers[dir]}`);
   const { failures, pending } = checkStructure(root, {
-    trackedFiles: git(root, 'ls-files', '--', ...NEVER_TRACKED.map((name) => `:(glob)**/${name}`)),
+    trackedFiles: git(root, 'ls-files', '--', ...NEVER_TRACKED.map((name) => `:(glob)**/${name}`), ...DOCUMENT_DIRECTORIES),
     pointers,
     tagCommit: (dir, tag) => tagCommitIn(root, dir, tag),
     hasFileAt: (dir, commit, file) => hasFileIn(root, dir, commit, file),

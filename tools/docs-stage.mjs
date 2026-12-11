@@ -1,7 +1,7 @@
 // Stages files of this repository in a directory outside it, where a background session may edit
 // them, and copies them back without overwriting what changed in the checkout meanwhile. Documents
-// stay out of Git, so the checkout and its backup are their only copies (CLAUDE.md, "Repository
-// rules"; .scratch/delivery-process/environment-tools.md, section 01).
+// stay out of Git, so the checkout and its backup are their only copies (AGENTS.md;
+// .scratch/delivery-process/environment-tools.md, section 01).
 //
 //   node tools/docs-stage.mjs stage <stage> <path>...  copies files of the checkout into the stage. A
 //                                                      path that does not exist yet is a new file; a

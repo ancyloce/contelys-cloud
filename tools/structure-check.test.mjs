@@ -22,6 +22,16 @@ const STANDARD = `# Repository layout standard
 | \`contracts\` | \`contracts\` | OpenAPI and Protobuf |
 
 ## Naming convention
+
+### Nx
+
+| Target | What it does | Projects |
+| --- | --- | --- |
+| \`lint\` | Runs the static checks | All |
+| \`test\` | Runs the unit tests | All except \`contracts\` |
+| \`image\` | Builds the container image | The deployables |
+
+## Structure check
 `;
 
 const deployable = (name, dependencies = ['contracts']) => JSON.stringify({ name, implicitDependencies: dependencies });
@@ -55,6 +65,8 @@ const gitmodulesWith = (changes) => Object.values({ ...GITMODULES, ...changes })
 // A small tree that satisfies every statement. A test changes one thing in it.
 const BASE = {
   'docs/LAYOUT.md': STANDARD,
+  'package.json': JSON.stringify({ name: 'contelys-cloud', private: true, devDependencies: { nx: '24.0.6' } }),
+  'nx.json': JSON.stringify({ defaultBase: 'main', targetDefaults: { lint: { cache: true } } }),
   'version-manifest.yaml': manifestWith({}),
   '.gitmodules': gitmodulesWith({}),
   'services/collaboration/project.json': deployable('collaboration'),
@@ -266,8 +278,15 @@ test("5: a deployable that requires another deployable's module fails", (t) => {
 });
 
 test('6: a tracked go.work or go.work.sum file fails, and .gitmodules does not', (t) => {
-  const git = { trackedFiles: ['.gitmodules', 'services/projects/go.work', 'go.work.sum', 'docs/DESIGN.md'] };
+  const git = { trackedFiles: ['.gitmodules', 'services/projects/go.work', 'go.work.sum', 'docs/LAYOUT.md'] };
   assert.deepEqual(check(t, {}, git), ['6. services/projects/go.work is tracked', '6. go.work.sum is tracked']);
+});
+
+test("6: a go.work file in the commit of a sub-repository's pointer fails", (t) => {
+  const git = { pointers: { 'services/projects': 'abc123' } };
+  assert.deepEqual(check(t, { 'services/projects/go.work': 'go 1.27\n' }, git), [
+    '6. services/projects/go.work is tracked in abc123, the commit that the submodule pointer of services/projects names',
+  ]);
 });
 
 test('7: a version needs a submodule pointer at the commit its tag names', (t) => {
@@ -398,9 +417,10 @@ test('12: a sub-repository without its pipeline fails', (t) => {
 
 test('12: the commit that a pointer names is judged, not the checkout', (t) => {
   const pointers = { contracts: 'ccc333', 'platform/edge': 'eee555' };
+  // Statements 6 and 14 ask the same commits for the files that they forbid.
   const hasFileAt = (dir, commit, file) => {
-    assert.equal(file, PIPELINE_FILE);
     if (dir === 'platform/edge') return null;
+    if (file !== PIPELINE_FILE) return false;
     return commit === 'ccc333' ? false : true;
   };
   assert.deepEqual(check(t, {}, { pointers, hasFileAt }), [
@@ -410,7 +430,8 @@ test('12: the commit that a pointer names is judged, not the checkout', (t) => {
       'with "git -C platform/edge fetch"',
   ]);
   const removed = { [`contracts/${PIPELINE_FILE}`]: null };
-  assert.deepEqual(check(t, removed, { pointers: { contracts: 'ccc333' }, hasFileAt: () => true }), []);
+  const inCommit = (dir, commit, file) => file === PIPELINE_FILE;
+  assert.deepEqual(check(t, removed, { pointers: { contracts: 'ccc333' }, hasFileAt: inCommit }), []);
 });
 
 test('12: a directory that .gitmodules does not list needs no pipeline', (t) => {
@@ -436,6 +457,94 @@ test('9: a sandbox entry without a directory, or no sandboxes mapping, fails', (
   const missing = manifestWith({ workers: '  workers: {version: null, digest: null}' });
   assert.deepEqual(check(t, { 'version-manifest.yaml': missing }), [
     '9. the line of workers in version-manifest.yaml has no sandboxes mapping',
+  ]);
+});
+
+const withTargets = (targets) => ({ 'services/projects/project.json': JSON.stringify({ name: 'projects', implicitDependencies: ['contracts'], targets }) });
+
+test('13: targets with fixed names and explicit commands pass, and so does a project without targets', (t) => {
+  const targets = { lint: { command: 'go vet ./...' }, image: { command: 'docker build .', options: { cwd: '{projectRoot}' }, dependsOn: ['lint'] } };
+  assert.deepEqual(check(t, withTargets(targets)), []);
+  assert.deepEqual(check(t, withTargets({})), []);
+});
+
+test('13: a target under another name fails, each one named', (t) => {
+  const targets = { lint: { command: 'go vet ./...' }, e2e: { command: 'go test ./e2e' }, Test: { command: 'go test ./...' } };
+  assert.deepEqual(check(t, withTargets(targets)), [
+    '13. services/projects/project.json has the target "e2e", which is none of lint, test, image',
+    '13. services/projects/project.json has the target "Test", which is none of lint, test, image',
+  ]);
+});
+
+test('13: a target that is not an explicit command fails', (t) => {
+  const explicit = '13. services/projects/project.json has the target "lint", which is not an explicit command: give it a "command" and no "executor"';
+  assert.deepEqual(check(t, withTargets({ lint: { executor: '@nx-go/nx-go:lint' } })), [explicit]);
+  assert.deepEqual(check(t, withTargets({ lint: { executor: 'nx:run-commands', command: 'go vet ./...' } })), [explicit]);
+  assert.deepEqual(check(t, withTargets({ lint: {} })), [explicit]);
+  assert.deepEqual(check(t, withTargets({ lint: null })), [explicit]);
+  assert.deepEqual(check(t, withTargets(['lint'])), ['13. services/projects/project.json has targets that are not a mapping of names']);
+});
+
+test('13: a project.json that statement 2 could not read is left to statement 2', (t) => {
+  assert.deepEqual(check(t, { 'services/projects/project.json': '{ "targets": { "e2e": ' }), [
+    '2. services/projects/project.json is not valid JSON',
+  ]);
+});
+
+test('13: the names come from the table under "Nx" in the standard', (t) => {
+  const standard = STANDARD.replace('| `image` | Builds the container image | The deployables |\n', '');
+  assert.deepEqual(check(t, { 'docs/LAYOUT.md': standard, ...withTargets({ image: { command: 'docker build .' } }) }), [
+    '13. services/projects/project.json has the target "image", which is none of lint, test',
+  ]);
+  assert.throws(() => check(t, { 'docs/LAYOUT.md': STANDARD.replace('### Nx', '### Targets') }), {
+    message: 'docs/LAYOUT.md has no "### Nx" section',
+  });
+});
+
+test('14: a tracked document fails, and the standard does not', (t) => {
+  const git = { trackedFiles: ['docs/LAYOUT.md', 'docs/DESIGN.md', '.scratch/phase-1/issues/01-first.md', 'deploy/docs/notes.md'] };
+  assert.deepEqual(check(t, {}, git), [
+    '14. docs/DESIGN.md is tracked, but of the documents only docs/LAYOUT.md is',
+    '14. .scratch/phase-1/issues/01-first.md is tracked, but of the documents only docs/LAYOUT.md is',
+  ]);
+});
+
+test("14: a document directory in the commit of a sub-repository's pointer fails", (t) => {
+  const git = { pointers: { 'platform/edge': 'abc123', contracts: 'def456' } };
+  const changes = { 'platform/edge/docs/DESIGN.md': '# Design\n', 'contracts/.scratch/x/spec.md': '# Spec\n', 'services/projects/docs/DESIGN.md': '# Design\n' };
+  assert.deepEqual(check(t, changes, git), [
+    '14. contracts/.scratch/ is tracked in def456, the commit that the submodule pointer of contracts names',
+    '14. platform/edge/docs/ is tracked in abc123, the commit that the submodule pointer of platform/edge names',
+  ]);
+});
+
+test('15: the root depends on Nx alone, at one exact version', (t) => {
+  const packageWith = (fields) => ({ 'package.json': JSON.stringify({ name: 'contelys-cloud', private: true, ...fields }) });
+  assert.deepEqual(check(t, packageWith({ devDependencies: { nx: '^24.0.6' } })), [
+    '15. package.json gives nx the version "^24.0.6" instead of one exact version',
+  ]);
+  assert.deepEqual(check(t, packageWith({ devDependencies: { nx: '24.0.6', '@nx/js': '24.0.6' }, dependencies: { yaml: '2.8.0' } })), [
+    '15. package.json depends on yaml, but Nx is the only dependency of the root',
+    '15. package.json depends on @nx/js, but Nx is the only dependency of the root',
+  ]);
+  assert.deepEqual(check(t, packageWith({})), ['15. package.json does not depend on nx']);
+  assert.deepEqual(check(t, { 'package.json': null }), ['15. package.json does not exist']);
+  assert.deepEqual(check(t, { 'package.json': '{' }), ['15. package.json is not valid JSON']);
+});
+
+test('15: nx.json configures no plugin and no generator', (t) => {
+  assert.deepEqual(check(t, { 'nx.json': JSON.stringify({ plugins: ['@nx-go/nx-go'], generators: { '@nx/js:lib': {} } }) }), [
+    '15. nx.json configures plugins, but every target is an explicit command',
+    '15. nx.json configures generators, but every target is an explicit command',
+  ]);
+  assert.deepEqual(check(t, { 'nx.json': JSON.stringify({ plugins: [], generators: {} }) }), []);
+  assert.deepEqual(check(t, { 'nx.json': null }), ['15. nx.json does not exist']);
+});
+
+test('15: an instruction file with the block of nx configure-ai-agents fails', (t) => {
+  const block = '# Rules\n\n<!-- nx configuration start-->\n# General Guidelines for working with Nx\n<!-- nx configuration end-->\n';
+  assert.deepEqual(check(t, { 'CLAUDE.md': block, 'AGENTS.md': '# Rules\n\nNo Nx block here.\n' }), [
+    '15. CLAUDE.md carries the block that "nx configure-ai-agents" writes, which the standard overrides: remove it',
   ]);
 });
 

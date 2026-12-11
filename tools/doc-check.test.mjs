@@ -76,9 +76,13 @@ test('a placeholder deployable without records reports its citation', () => {
   assert.deepEqual(findings('Projects ADR 0001.'), ['1: "Projects ADR 0001" names no record in services/projects/docs/adr']);
 });
 
-test('a document under docs/archive/ keeps its links and citations unchecked', () => {
+test('a document under docs/archive/ is kept unchanged, so nothing is checked there', () => {
   const archived = path.join(root, 'docs', 'archive', 'old.md');
   assert.deepEqual(findings('[x](./missing.md) ADR 0099', archived), []);
+  const broken = '# One\n\n# Two\n\n| a | b |\n| x |\n\n```mermaid\nsequenceDiagram\nA->>B: one; two\n```\n\n```\nopen';
+  assert.deepEqual(findings(broken, archived), []);
+  const archivedInDeployable = path.join(root, 'platform', 'edge', 'docs', 'archive', 'old.md');
+  assert.deepEqual(findings(broken, archivedInDeployable), []);
 });
 
 test('a table row with the wrong number of cells is reported', () => {
@@ -119,6 +123,45 @@ test('a semicolon in a Mermaid sequence message is reported, outside sequence di
     '3: a semicolon in a Mermaid sequence message ends the statement: write a comma or #59;',
   ]);
   assert.deepEqual(findings('```mermaid\nflowchart LR\n    A --> B; B --> C\n```'), []);
+});
+
+const ticketAt = (relative) => path.join(root, relative);
+const TICKET = ticketAt('.scratch/phase-1/issues/07-a-ticket.md');
+
+test('a ticket with one known status passes, with a claim below it or without', () => {
+  assert.deepEqual(findings('# A ticket\n\n**Status:** ready-for-agent\n\n## What to build\n', TICKET), []);
+  const claimed = '# A ticket\n\n**Status:** ready-for-agent\n**Claimed by:** 9b27c699, 2026-12-10 (taken over from c3b9033b)\n';
+  assert.deepEqual(findings(claimed, TICKET), []);
+  assert.deepEqual(findings('# A ticket\n\n**Status:** claimed\n\n## Notes\n\n**Claimed by:** 9b27c699, 2026-12-10\n', TICKET), []);
+  assert.deepEqual(findings('# A ticket\n\n**Status:** resolved\n', ticketAt('platform/edge/.scratch/edge-phase-1/issues/19-metrics.md')), []);
+});
+
+test('a ticket without a status, with an unknown one or with two is reported', () => {
+  const statuses = 'needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix, claimed, resolved';
+  assert.deepEqual(findings('# A ticket\n\nStatus: ready-for-agent\n', TICKET), [
+    `1: a ticket needs a line "**Status:** <status>" with one of ${statuses}`,
+  ]);
+  assert.deepEqual(findings('# A ticket\n\n**Status:** done\n', TICKET), [`3: the status "done" is none of ${statuses}`]);
+  assert.deepEqual(findings('# A ticket\n\n**Status:** resolved\n\n**Status:** ready-for-agent\n', TICKET), [
+    '5: a second "**Status:**" line: a ticket has one status',
+  ]);
+});
+
+test('a claim out of form, repeated or on a closed ticket is reported', () => {
+  const form = 'a claim reads "**Claimed by:** <first eight characters of the session id>, <date as YYYY-MM-DD>"';
+  assert.deepEqual(findings('# A ticket\n\n**Status:** ready-for-agent\n**Claimed by:** the Edge session, today\n', TICKET), [`4: ${form}`]);
+  assert.deepEqual(findings('# A ticket\n\n**Status:** resolved\n**Claimed by:** 9b27c699, 2026-12-10\n', TICKET), [
+    '4: a resolved ticket keeps no claim: remove this line',
+  ]);
+  const twice = '# A ticket\n\n**Status:** ready-for-agent\n**Claimed by:** 9b27c699, 2026-12-10\n**Claimed by:** 52506374, 2026-12-10\n';
+  assert.deepEqual(findings(twice, TICKET), ['5: a second "**Claimed by:**" line: one session holds a ticket']);
+});
+
+test('the ticket rule leaves a spec, a document and a fenced example alone', () => {
+  assert.deepEqual(findings('# A spec\n\nNo status here.\n', ticketAt('.scratch/phase-1/spec.md')), []);
+  assert.deepEqual(findings('# A note\n\n**Status:** done\n'), []);
+  const fenced = '# A ticket\n\n**Status:** ready-for-agent\n\n```md\n**Status:** done\n**Claimed by:** nobody\n```\n';
+  assert.deepEqual(findings(fenced, TICKET), []);
 });
 
 test('the hook checks only Markdown files of this repository outside its worktrees', () => {
